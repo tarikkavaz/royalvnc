@@ -67,9 +67,8 @@ public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
 			ratio = containerBounds.height / framebufferSize.height
 		}
 
-		// Only allow downscaling, no upscaling
-		guard ratio < 1 else { return 1 }
-
+		// Subspace: scale up as well as down, so the picture fills a window larger than the
+		// remote screen (upstream stopped at 1:1 and left a margin around it).
 		return ratio
 	}
 
