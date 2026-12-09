@@ -312,6 +312,14 @@ private extension VNCConnection {
 #if canImport(CommonCrypto) && canImport(CryptoKit)
 			try await startAppleRecordLayerIfWanted(framebufferWidth: serverInit.framebufferWidth,
 													framebufferHeight: serverInit.framebufferHeight)
+
+			// Send our pixel format again inside the record layer. With only the clear one from
+			// before SetEncryption, a Mac sends black pixels in any format but its own 32-bit one
+			// (tested 2026-12-09 with 16-bit on an M2 mini; 24-bit happens to match and worked).
+			if connection.isAppleRecordLayerEnabled {
+				try await sendSetPixelFormat(clientPixelFormat)
+				logger.logDebug("Sent the pixel format again inside the record layer")
+			}
 #endif
 		} catch {
 			throw VNCError.ConnectionError.closedDuringHandshake(handshakingPhase: "Send Set Encodings",
