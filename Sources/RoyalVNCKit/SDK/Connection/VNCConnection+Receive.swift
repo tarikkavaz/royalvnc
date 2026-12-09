@@ -61,6 +61,15 @@ private extension VNCConnection {
 			case AppleMessageType.packedScrap where state.isAppleDialect:
 				try await handleApplePackedScrap()
 
+			case AppleFileMessageType.uploadRequest where state.isAppleDialect:
+				try await handleAppleUploadRequest()
+
+			case AppleFileMessageType.fileCopy where state.isAppleDialect:
+				try await handleAppleFileCopy()
+
+			case AppleFileMessageType.drag where state.isAppleDialect:
+				try await handleAppleDragReply()
+
 			default:
 				throw VNCError.protocol(.unsupportedServerToClientMessage(messageType: messageType))
 		}

@@ -182,7 +182,12 @@ extension VNCConnection {
 				VNCProtocol.Bell.messageType,
 				VNCProtocol.ServerCutText.messageType,
 				AppleMessageType.pasteboardNotice,
-				AppleMessageType.packedScrap
+				AppleMessageType.packedScrap,
+				AppleFileMessageType.uploadRequest,
+				// The Mac runs its file drag helper only for viewers that also take its drag
+				// replies (as rootshell-vnc lists them); they are read and dropped for now.
+				AppleFileMessageType.drag,
+				AppleFileMessageType.fileCopy
 			]))
 			logger.logDebug("Sent Apple viewer info")
 		}

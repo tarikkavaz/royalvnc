@@ -48,12 +48,21 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// curtain mode. Set before `connect()`. Other servers are not affected.
 	public var isAppleExtensionsEnabled = false
 
-	/// With Apple extensions on, also encrypt the session with Apple's record layer (AES-128).
-	/// Off by default: a key renewal by the server during the session is not handled yet.
+	/// With Apple extensions on, also encrypt the session with Apple's record layer (AES-128),
+	/// following the server's key renewals. Off by default.
 	public var isAppleEncryptionEnabled = false
 
 	/// Called on a background thread when Apple's session state (curtain availability, curtained) changes.
 	public var appleSessionStateDidChange: ((VNCConnection) -> Void)?
+
+	/// Called on a background thread when the Mac confirms a file upload session (true) or it fails.
+	public var appleUploadDidFinish: ((VNCConnection, Bool) -> Void)?
+
+	// Apple file upload (VNCConnection+AppleFiles.swift).
+	var appleUpload: AppleUpload?
+	var appleUploadHandle: UInt32 = 0
+	var appleUploadSession: UInt32 = 0
+	var lastAppleUploadPoint: (x: UInt16, y: UInt16) = (0, 0)
 
 	// MARK: - Private Properties
 	private let queue = DispatchQueue(label: "com.royalapps.royalvnc.connectionqueue",
