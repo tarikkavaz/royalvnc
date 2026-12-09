@@ -162,7 +162,9 @@ public extension VNCKeyCode {
 		for scalar in character.unicodeScalars {
 			let unicodeValue = scalar.value
 
-			codes.append(.init(unicodeValue))
+			// Subspace: keysyms equal Unicode only up to U+00FF (Latin-1). Anything above uses the
+			// X11 Unicode keysym range (0x01000000 + code point), or Turkish ğ, ş, ı were dropped.
+			codes.append(.init(unicodeValue <= 0xFF ? unicodeValue : 0x0100_0000 | unicodeValue))
 		}
 
 		return codes
