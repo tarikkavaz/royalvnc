@@ -133,6 +133,9 @@ public final class VNCConnection: NSObjectOrAnyObject {
 			jpegQualityLevelEncodingType: jpegQualityLevelEncoding,
 			AppleMessageType.displayInfo2Encoding: VNCProtocol.AppleDisplayInfo2Encoding { [weak self] payload in
 				self?.handleAppleDisplayInfo2(payload)
+			},
+			VNCEncodingType(AppleMessageType.rekeyEncoding): VNCProtocol.AppleRekeyEncoding { [weak self] body in
+				self?.state.applePendingRekeyBody = body
 			}
 		]
 

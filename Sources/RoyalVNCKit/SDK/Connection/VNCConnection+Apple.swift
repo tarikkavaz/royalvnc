@@ -450,6 +450,49 @@ extension VNCProtocol {
 	]
 }
 
+// MARK: - Rekey Encoding
+extension VNCProtocol {
+	/// A new record-layer key (encoding 1103) in a later framebuffer update: u32 generation, wrapped
+	/// key, wrapped IV. The Mac renews the key on its own, for example when a display is released
+	/// (per rootshell-vnc); the new key applies to the records after the update that carried it.
+	/// A viewer must not ask for one: a second SetEncryption mid-session makes the Mac close the
+	/// connection (tested 2026-12-09 on the M2 mini).
+	struct AppleRekeyEncoding: VNCReceivablePseudoEncoding {
+		let encodingType = VNCEncodingType(AppleMessageType.rekeyEncoding)
+		let handler: (Data) -> Void
+
+		func receive(_ rectangle: VNCProtocol.Rectangle,
+					 framebuffer: VNCFramebuffer,
+					 connection: NetworkConnectionReading,
+					 logger: VNCLogger) async throws {
+			handler(try await connection.readBuffered(length: 36))
+		}
+	}
+}
+
+extension VNCConnection {
+	/// Switches the record layer to a key that came in the update just read.
+	func applyPendingAppleRekey() throws {
+		guard let body = state.applePendingRekeyBody else { return }
+		state.applePendingRekeyBody = nil
+
+#if canImport(CommonCrypto) && canImport(CryptoKit)
+		guard connection.isAppleRecordLayerEnabled else {
+			logger.logDebug("Ignoring an Apple rekey while the record layer is off")
+			return
+		}
+
+		guard let wrapKey = state.appleWrapKey,
+			  let keys = AppleRecordKeys(rekeyBody: body, wrapKey: wrapKey),
+			  connection.rekeyAppleRecordLayer(keys: keys) else {
+			throw VNCError.protocol(.invalidData)
+		}
+
+		logger.logDebug("Apple record layer key renewed")
+#endif
+	}
+}
+
 // MARK: - DisplayInfo2 Encoding
 extension VNCProtocol {
 	/// A u16 byte count, then the display layout. Only the session flags are used.

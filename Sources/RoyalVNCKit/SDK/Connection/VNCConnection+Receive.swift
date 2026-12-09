@@ -80,6 +80,9 @@ private extension VNCConnection {
 
 		logger.logDebug("Received Framebuffer Update: \(framebufferUpdate)")
 
+		// A rekey in this update applies from the next record on, before our next request.
+		try applyPendingAppleRekey()
+
 		/*
 		// Write out the framebuffer for testing purposes
 		try framebuffer.writeSurface()

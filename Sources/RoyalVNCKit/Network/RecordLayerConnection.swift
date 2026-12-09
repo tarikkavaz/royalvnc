@@ -58,6 +58,30 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 #endif
 	}
 
+	/// Starts both directions over with new keys after a mid-session rekey (encoding 1103): fresh
+	/// CBC chains from the new IV and sequence numbers from 0, as rootshell-vnc does. Call on the
+	/// reader, between messages, once the framebuffer update that carried the key has ended:
+	/// records after it use the new key. Writes sealed before the swap still go out first.
+	func rekeyAppleRecordLayer(keys: AppleRecordKeys) -> Bool {
+#if canImport(CommonCrypto) && canImport(CryptoKit)
+		guard opener != nil,
+			  let sealer = AppleRecordSealer(keys: keys),
+			  let opener = AppleRecordOpener(keys: keys) else {
+			return false
+		}
+
+		writeLock.lock()
+		self.sealer = sealer
+		writeLock.unlock()
+
+		self.opener = opener
+
+		return true
+#else
+		return false
+#endif
+	}
+
 	var isAppleRecordLayerEnabled: Bool {
 #if canImport(CommonCrypto) && canImport(CryptoKit)
 		opener != nil

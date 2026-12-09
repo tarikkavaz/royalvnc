@@ -38,6 +38,8 @@ extension VNCConnection {
 		/// From the Diffie-Hellman login: unwraps the keys of Apple's encrypted record layer.
 		var appleWrapKey: Data?
 		var appleWantsRecordLayer = false
+		/// A rekey body (encoding 1103) read mid-update; applied when that update ends.
+		var applePendingRekeyBody: Data?
 	}
 }
 
