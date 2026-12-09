@@ -52,6 +52,17 @@ extension VNCConnection {
 						   position: VNCProtocol.MousePosition) {
 		guard settings.inputMode != .none else { return }
 
+		var buttons = buttons
+
+		if state.isAppleDialect {
+			// Apple RFB 3.889 uses the macOS order: right is bit 1, middle is bit 2.
+			let middle = buttons.contains(.middle)
+			let right = buttons.contains(.right)
+			buttons.remove([.middle, .right])
+			if middle { buttons.insert(.button3) }
+			if right { buttons.insert(.button2) }
+		}
+
 		let pointerEvent = VNCProtocol.PointerEvent(buttons: buttons,
 													position: position)
 

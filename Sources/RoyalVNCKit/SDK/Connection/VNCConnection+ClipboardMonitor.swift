@@ -32,6 +32,10 @@ extension VNCConnection: VNCClipboardMonitorDelegate {
 
 		guard settings.isClipboardRedirectionEnabled else { return }
 
-		enqueueClientCutTextMessage(text)
+		if state.isAppleDialect {
+			enqueueApplePasteboardText(text)
+		} else {
+			enqueueClientCutTextMessage(text)
+		}
 	}
 }

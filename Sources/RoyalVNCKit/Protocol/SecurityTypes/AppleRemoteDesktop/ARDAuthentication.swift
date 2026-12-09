@@ -53,8 +53,10 @@ extension VNCProtocol.ARDAuthentication {
 		return auth
 	}
 
+	/// Returns the key Apple's servers wrap session encryption keys with (MD5 of the shared secret).
+	@discardableResult
 	func send(connection: NetworkConnectionWriting,
-			  credential: VNCUsernamePasswordCredential) async throws {
+			  credential: VNCUsernamePasswordCredential) async throws -> Data {
 		let authentication = try authenticate(credential: credential)
 
 		let cipherText = authentication.cipherText
@@ -63,6 +65,8 @@ extension VNCProtocol.ARDAuthentication {
 		try await Self.sendResponse(connection: connection,
 									cipherText: cipherText,
 									publicKey: publicKey)
+
+		return authentication.secretHash
 	}
 }
 

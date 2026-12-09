@@ -44,6 +44,17 @@ public final class VNCConnection: NSObjectOrAnyObject {
     
     public let framebufferAllocator: VNCFramebufferAllocator?
 
+	/// Speak Apple's RFB 3.889 dialect with Apple Screen Sharing servers: its pasteboard sync and
+	/// curtain mode. Set before `connect()`. Other servers are not affected.
+	public var isAppleExtensionsEnabled = false
+
+	/// With Apple extensions on, also encrypt the session with Apple's record layer (AES-128).
+	/// Off by default: a key renewal by the server during the session is not handled yet.
+	public var isAppleEncryptionEnabled = false
+
+	/// Called on a background thread when Apple's session state (curtain availability, curtained) changes.
+	public var appleSessionStateDidChange: ((VNCConnection) -> Void)?
+
 	// MARK: - Private Properties
 	private let queue = DispatchQueue(label: "com.royalapps.royalvnc.connectionqueue",
 									  attributes: .concurrent)
@@ -70,17 +81,20 @@ public final class VNCConnection: NSObjectOrAnyObject {
 
     var mouseButtonState: VNCProtocol.MousePointerButton = [ ]
 
-    lazy var connection: some NetworkConnection = {
+    // NOTE: To test SocketNetworkConnection on Darwin (macOS, iOS, etc.), comment out the the #if
+#if canImport(Network)
+    typealias TransportConnection = RecordLayerConnection<NWConnection>
+#else
+    typealias TransportConnection = RecordLayerConnection<SocketNetworkConnection>
+#endif
+
+    /// Wrapped so Apple's encrypted record layer can be switched on mid-stream.
+    lazy var connection: TransportConnection = {
         let connectionSettings = NetworkConnectionSettings(connectionTimeout: 15,
                                                            host: settings.hostname,
                                                            port: settings.port)
 
-        // NOTE: To test SocketNetworkConnection on Darwin (macOS, iOS, etc.), comment out the the #if
-#if canImport(Network)
-        let connection = NWConnection(settings: connectionSettings)
-#else
-		let connection = SocketNetworkConnection(settings: connectionSettings)
-#endif
+        let connection = TransportConnection(settings: connectionSettings)
 
         connection.setStatusUpdateHandler(connectionStatusDidChange)
 
@@ -97,7 +111,7 @@ public final class VNCConnection: NSObjectOrAnyObject {
 		let jpegQualityLevelEncodingType = VNCPseudoEncodingType.jpegQualityLevel6.rawValue
 		let jpegQualityLevelEncoding = VNCProtocol.JPEGQualityLevelEncoding(encodingType: jpegQualityLevelEncodingType)
 
-		let encs: Encodings = [
+		var encs: Encodings = [
 			// Frame Encodings
 			VNCFrameEncodingType.copyRect.rawValue: VNCProtocol.CopyRectEncoding(),
             VNCFrameEncodingType.tight.rawValue: VNCProtocol.TightEncoding(),
@@ -116,8 +130,15 @@ public final class VNCConnection: NSObjectOrAnyObject {
 			VNCPseudoEncodingType.desktopName.rawValue: VNCProtocol.DesktopNameEncoding(),
 			VNCPseudoEncodingType.cursor.rawValue: VNCProtocol.CursorEncoding(),
 			compressionLevelEncodingType: compressionLevelEncoding,
-			jpegQualityLevelEncodingType: jpegQualityLevelEncoding
+			jpegQualityLevelEncodingType: jpegQualityLevelEncoding,
+			AppleMessageType.displayInfo2Encoding: VNCProtocol.AppleDisplayInfo2Encoding { [weak self] payload in
+				self?.handleAppleDisplayInfo2(payload)
+			}
 		]
+
+		for skipped in VNCProtocol.appleSkippedEncodings {
+			encs[skipped.encodingType] = skipped
+		}
 
 		// Sanity Check
 		do {
@@ -133,6 +154,25 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	}()
 
 	func orderedEncodingTypes() throws -> [VNCEncodingType] {
+		if state.isAppleDialect {
+			// What Apple's own viewer lists in Standard mode, limited to what we decode: Zlib for the
+			// picture, plus Apple's metadata pseudo-encodings. A Mac sends DisplayInfo2 (the curtain
+			// state) only when the others are listed too (tested 2026-12-09, macOS on an M2 mini).
+			return [
+				VNCFrameEncodingType.zlib.rawValue,
+				VNCFrameEncodingType.raw.rawValue,
+				AppleMessageType.displayInfo2Encoding,
+				VNCEncodingType(AppleMessageType.rekeyEncoding), // carries the record-layer key
+				VNCEncodingType(Int32(1100)),
+				VNCEncodingType(Int32(1101)),
+				VNCEncodingType(Int32(1107)),
+				VNCEncodingType(Int32(1109)),
+				VNCPseudoEncodingType.desktopSize.rawValue,
+				VNCPseudoEncodingType.lastRect.rawValue,
+				VNCPseudoEncodingType.cursor.rawValue
+			]
+		}
+
 		// Frame Encodings (Required)
 		var encs: [VNCEncodingType] = [
 			VNCFrameEncodingType.copyRect.rawValue
@@ -179,6 +219,11 @@ public final class VNCConnection: NSObjectOrAnyObject {
 		if usesTightEncoding {
             // TODO: Make configurable
 			encs.append(VNCPseudoEncodingType.jpegQualityLevel6.rawValue)
+		}
+
+		if state.isAppleDialect {
+			// DisplayInfo2 carries the curtain state.
+			encs.append(AppleMessageType.displayInfo2Encoding)
 		}
 
 		let uniqueEncs = encs.uniqued()

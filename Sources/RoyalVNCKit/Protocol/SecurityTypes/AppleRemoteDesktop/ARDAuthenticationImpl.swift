@@ -12,11 +12,15 @@ extension VNCProtocol.ARDAuthentication {
     struct Authentication {
         let cipherText: Data
         let publicKey: Data
+        /// MD5 of the shared secret. Apple's servers wrap the session encryption keys with it.
+        let secretHash: Data
 
         private init(cipherText: Data,
-                     publicKey: Data) {
+                     publicKey: Data,
+                     secretHash: Data) {
             self.cipherText = cipherText
             self.publicKey = publicKey
+            self.secretHash = secretHash
         }
 
         init?(agreement: DiffieHellmanKeyAgreement,
@@ -112,7 +116,8 @@ extension VNCProtocol.ARDAuthentication {
 			}
 
             self.init(cipherText: cipherText,
-                      publicKey: agreement.publicKey)
+                      publicKey: agreement.publicKey,
+                      secretHash: secretHash)
         }
     }
 }

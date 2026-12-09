@@ -12,12 +12,47 @@ extension VNCProtocol {
 		let pixelFormat: PixelFormat
 
 		let name: String
+
+		/// Apple RFB 3.889 only: the capability prefix that came before the name.
+		let appleCapabilities: AppleServerCapabilities?
+	}
+
+	/// Apple RFB 3.889 puts this in front of the desktop name: `u16 0`, `u32 serverFlags`, and a
+	/// 16-byte bitmap of the client messages the server accepts (bit N, MSB first, is message N).
+	struct AppleServerCapabilities {
+		static let prefixLength = 2 + 4 + 16
+
+		static let observeOnlyFlag: UInt32 = 0x01
+		static let sessionSelectionFlag: UInt32 = 0x04
+
+		let serverFlags: UInt32
+		let commandBitmap: Data
+
+		init?(nameField data: Data) {
+			guard data.count >= Self.prefixLength,
+				  data[data.startIndex] == 0,
+				  data[data.startIndex + 1] == 0 else {
+				return nil
+			}
+
+			let flagsStart = data.startIndex + 2
+
+			serverFlags = data[flagsStart..<flagsStart + 4].reduce(0) { ($0 << 8) | UInt32($1) }
+			commandBitmap = Data(data[flagsStart + 4..<flagsStart + 20])
+		}
+
+		func accepts(_ command: UInt8) -> Bool {
+			let byte = commandBitmap[commandBitmap.startIndex + Int(command >> 3)]
+
+			return byte & (0x80 >> (command & 7)) != 0
+		}
 	}
 }
 
 extension VNCProtocol.ServerInit {
 	static func receive(connection: NetworkConnectionReading,
-						isTightSecurityEnabled: Bool) async throws -> Self {
+						isTightSecurityEnabled: Bool,
+						isAppleDialect: Bool = false) async throws -> Self {
 		guard !isTightSecurityEnabled else {
 			// TODO: When Tight Security is enabled there are addtional fields
 			// See https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#serverinit
@@ -29,11 +64,25 @@ extension VNCProtocol.ServerInit {
 
 		let pixelFormat = try await VNCProtocol.PixelFormat.receive(connection: connection)
 
-		let name = try await connection.readString(encoding: .utf8)
+		let nameLength = Int(try await connection.readUInt32())
+		var nameData = nameLength > 0 ? try await connection.readBuffered(length: nameLength) : Data()
+
+		var appleCapabilities: VNCProtocol.AppleServerCapabilities?
+
+		if isAppleDialect,
+		   let capabilities = VNCProtocol.AppleServerCapabilities(nameField: nameData) {
+			appleCapabilities = capabilities
+			nameData = Data(nameData.dropFirst(VNCProtocol.AppleServerCapabilities.prefixLength))
+		}
+
+		let name = String(data: nameData, encoding: .utf8)
+			?? String(data: nameData, encoding: .isoLatin1)
+			?? ""
 
 		return .init(framebufferWidth: frameBufferWidth,
 					 framebufferHeight: frameBufferHeight,
 					 pixelFormat: pixelFormat,
-					 name: name)
+					 name: name,
+					 appleCapabilities: appleCapabilities)
 	}
 }

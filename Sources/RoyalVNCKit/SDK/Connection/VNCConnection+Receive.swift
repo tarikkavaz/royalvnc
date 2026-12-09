@@ -55,6 +55,12 @@ private extension VNCConnection {
 			case VNCProtocol.EndOfContinuousUpdates.messageType:
 				try await handleEndOfContinuousUpdatesMessage()
 
+			case AppleMessageType.pasteboardNotice where state.isAppleDialect:
+				try await handleApplePasteboardNotice()
+
+			case AppleMessageType.packedScrap where state.isAppleDialect:
+				try await handleApplePackedScrap()
+
 			default:
 				throw VNCError.protocol(.unsupportedServerToClientMessage(messageType: messageType))
 		}

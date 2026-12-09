@@ -25,6 +25,19 @@ extension VNCConnection {
 
 		var areContinuousUpdatesSupported = false
 		var areContinuousUpdatesEnabled = false
+
+		// Apple RFB 3.889 (see VNCConnection+Apple.swift)
+		var isAppleDialect = false
+		var appleServerFlags: UInt32 = 0
+		var appleCommandBitmap: Data?
+		var appleCurtainAvailable = false
+		var appleOnConsole = true
+		var appleClipboardRequestID: UInt32 = 0
+		/// The last text that came from the server, so it is not sent straight back.
+		var appleLastRemoteText: String?
+		/// From the Diffie-Hellman login: unwraps the keys of Apple's encrypted record layer.
+		var appleWrapKey: Data?
+		var appleWantsRecordLayer = false
 	}
 }
 

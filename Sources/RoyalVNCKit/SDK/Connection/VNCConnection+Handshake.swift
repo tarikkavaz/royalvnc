@@ -35,8 +35,12 @@ private extension VNCConnection {
 			let clientProtocolVersion: VNCProtocol.ProtocolVersion
 			let maxSupportedProtocolVersion = maxSupportedProtocolVersion
 
+			// Apple's servers announce 3.889; echoing it turns on their extensions.
+			if isAppleExtensionsEnabled, serverProtocolVersion.isAppleRemoteDesktop {
+				clientProtocolVersion = serverProtocolVersion
+				state.isAppleDialect = true
 			// The max. protocol version we currently support is 3.8, so check if the server is within those limits, otherwise downgrade to 3.8
-			if serverProtocolVersion.majorVersion <= maxSupportedProtocolVersion.majorVersion,
+			} else if serverProtocolVersion.majorVersion <= maxSupportedProtocolVersion.majorVersion,
 			   serverProtocolVersion.minorVersion <= maxSupportedProtocolVersion.minorVersion {
 				// Server reported a protocol version equal or lower to 3.8, use it
 				clientProtocolVersion = serverProtocolVersion
@@ -188,8 +192,8 @@ private extension VNCConnection {
 
 		let credential = try await askDelegateForUsernamePasswordCredential(authenticationType: auth.authenticationType)
 
-		try await auth.send(connection: connection,
-							credential: credential)
+		state.appleWrapKey = try await auth.send(connection: connection,
+												 credential: credential)
 	}
 
 	func performUltraVNCMSLogonIIAuthentication() async throws {
@@ -220,9 +224,11 @@ private extension VNCConnection {
 		guard actualResult == .ok else {
 			let reason: String?
 
-			// Only servers 3.8+ send a reason
+			// Only servers 3.8+ send a reason. Apple's 3.889 sends the result word alone: waiting for
+			// a reason there hung the connection.
 			if let protocolVersion = state.agreedProtocolVersion,
-			   protocolVersion.is3Point8OrHigher {
+			   protocolVersion.is3Point8OrHigher,
+			   !state.isAppleDialect {
 				reason = try? await VNCProtocol.SecurityResult.receiveFailureReason(connection: connection)
 			} else {
 				reason = nil
@@ -237,7 +243,8 @@ private extension VNCConnection {
 
 		do {
 			try await VNCProtocol.ClientInit.send(connection: connection,
-												  isShared: isShared)
+												  isShared: isShared,
+												  isAppleViewer: state.isAppleDialect)
 		} catch {
 			throw VNCError.ConnectionError.closedDuringHandshake(handshakingPhase: "Send Client Init",
 																 underlyingError: error)
@@ -253,13 +260,23 @@ private extension VNCConnection {
 
 		do {
 			serverInit = try await VNCProtocol.ServerInit.receive(connection: connection,
-																  isTightSecurityEnabled: state.isTightSecurityEnabled)
+																  isTightSecurityEnabled: state.isTightSecurityEnabled,
+																  isAppleDialect: state.isAppleDialect)
 		} catch {
 			throw VNCError.ConnectionError.closedDuringHandshake(handshakingPhase: "Receive Server Init",
 																 underlyingError: error)
 		}
 
 		logger.logDebug("Received Server Init \(serverInit)")
+
+		if let capabilities = serverInit.appleCapabilities {
+			do {
+				try await completeAppleHandshake(capabilities)
+			} catch {
+				throw VNCError.ConnectionError.closedDuringHandshake(handshakingPhase: "Apple Session Setup",
+																	 underlyingError: error)
+			}
+		}
 
 		state.framebufferWidth = serverInit.framebufferWidth
 		state.framebufferHeight = serverInit.framebufferHeight
@@ -287,8 +304,15 @@ private extension VNCConnection {
 
 		let supportedEncodingTypes = try orderedEncodingTypes()
 
+		logger.logDebug("Sending encodings: \(supportedEncodingTypes.map({ $0.rawValue }))")
+
 		do {
 			try await sendSetEncodings(supportedEncodingTypes)
+
+#if canImport(CommonCrypto) && canImport(CryptoKit)
+			try await startAppleRecordLayerIfWanted(framebufferWidth: serverInit.framebufferWidth,
+													framebufferHeight: serverInit.framebufferHeight)
+#endif
 		} catch {
 			throw VNCError.ConnectionError.closedDuringHandshake(handshakingPhase: "Send Set Encodings",
 																 underlyingError: error)
