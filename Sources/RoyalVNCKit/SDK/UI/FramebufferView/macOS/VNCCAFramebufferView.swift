@@ -34,8 +34,9 @@ public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
     @objc
 	private(set) public var framebufferSize: CGSize
 
+    /// Trackpad points per wheel click sent to the server. Smaller scrolls faster.
     @objc
-	private(set) public var scrollStep: CGFloat = 12
+	public var scrollStep: CGFloat = 12
 
     @objc
 	public var currentCursor: NSCursor {
