@@ -78,6 +78,21 @@ extension VNCClipboardMonitor {
 		lastChangeCount = 0
 		isMonitoring = false
 	}
+
+	/// Puts text that came from the server on the local clipboard without sending it back.
+	/// Echoing it would make the server take over the selection (X servers such as TigerVNC
+	/// then clear the highlight the user is still dragging).
+	func setTextFromServer(_ text: String) {
+		DispatchQueue.main.async { [weak self] in
+			guard let self else { return }
+
+			self.clipboard.text = text
+
+			if self.isMonitoring {
+				self.lastChangeCount = self.clipboard.changeCount
+			}
+		}
+	}
 }
 
 #if !canImport(FoundationEssentials)

@@ -148,7 +148,7 @@ private extension VNCConnection {
 
 		guard settings.isClipboardRedirectionEnabled else { return }
 
-		clipboard.text = text
+		clipboardMonitor.setTextFromServer(text)
 	}
 
 	func handleBellMessage() async throws {
