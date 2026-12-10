@@ -144,6 +144,8 @@ enum AppleMessageType {
 	/// Text flavour in packed pasteboard data.
 	static let utf8PlainText = "public.utf8-plain-text"
 	static let utf16PlainText = "public.utf16-plain-text"
+	/// Finder puts this next to the plain text flavours when files are copied.
+	static let utf16ExternalPlainText = "public.utf16-external-plain-text"
 
 	/// Apple's viewer refuses to send more than this, compressed.
 	static let maximumSendSize = 7 * 1024 * 1024
@@ -371,13 +373,97 @@ extension VNCConnection {
 		// The framing is consumed; a scrap we cannot read must not end the session.
 		guard settings.isClipboardRedirectionEnabled,
 			  uncompressedLength > 0, !compressed.isEmpty,
-			  let scrap = try? ZlibOneShot.inflate(compressed, maxOutput: uncompressedLength),
-			  let text = Self.plainText(fromPackedScrap: scrap) else {
+			  let scrap = try? ZlibOneShot.inflate(compressed, maxOutput: uncompressedLength) else {
 			return
 		}
 
+		if logger.isDebugLoggingEnabled {
+			logger.logDebug("Apple pasteboard flavours: \(Self.flavorSummary(ofPackedScrap: scrap))")
+		}
+
+		guard let text = Self.plainText(fromPackedScrap: scrap) else { return }
+
+		// Files copied in Finder arrive as their names only (tested 2026-12-10: four text flavours,
+		// no file URL), marked by the external UTF-16 flavour plain text copies lack. As text they
+		// would paste as a text clipping here, so they stay off this Mac's pasteboard.
+		if Self.scrapHasFlavor(AppleMessageType.utf16ExternalPlainText, scrap) {
+			logger.logDebug("Apple pasteboard holds Finder items: \(text)")
+			appleRemoteFilesCopied?(self, text.components(separatedBy: "\r").flatMap { $0.components(separatedBy: "\n") })
+			return
+		}
+
+		appleRemoteTextCopied?(self, text)
 		state.appleLastRemoteText = text
 		clipboard.text = text
+	}
+
+	/// Each flavour's type, tags and the start of its data, for the debug log.
+	static func flavorSummary(ofPackedScrap scrap: Data) -> String {
+		var cursor = scrap.startIndex
+		var parts = [String]()
+
+		func readUInt32() -> UInt32? {
+			guard cursor + 4 <= scrap.endIndex else { return nil }
+			defer { cursor += 4 }
+			return uint32(scrap, at: cursor - scrap.startIndex)
+		}
+
+		func readBytes() -> Data? {
+			guard let length = readUInt32().map(Int.init), length <= scrap.endIndex - cursor else { return nil }
+			defer { cursor += length }
+			return Data(scrap[cursor..<cursor + length])
+		}
+
+		while cursor < scrap.endIndex, parts.count < 40 {
+			guard let flavorCount = readUInt32(), flavorCount <= 4096 else { break }
+			parts.append("item:")
+			for _ in 0..<flavorCount {
+				guard let typeData = readBytes(), readUInt32() != nil,
+					  let tagCount = readUInt32(), tagCount <= 4096 else { return parts.joined(separator: " ") }
+				var tags = [String]()
+				for _ in 0..<tagCount {
+					guard let name = readBytes(), let value = readBytes() else { return parts.joined(separator: " ") }
+					tags.append("\(String(decoding: name, as: UTF8.self))=\(String(decoding: value, as: UTF8.self))")
+				}
+				guard let data = readBytes() else { return parts.joined(separator: " ") }
+				// Printable ASCII only: a zero byte (UTF-16 text) would end the log line there.
+				let preview = String(data.prefix(80).map { (0x20..<0x7f).contains($0) ? Character(UnicodeScalar($0)) : "." })
+				parts.append("[\(String(decoding: typeData, as: UTF8.self)) \(tags.joined(separator: ",")) \(data.count)B \"\(preview)\"]")
+			}
+		}
+
+		return parts.joined(separator: " ")
+	}
+
+	/// Whether any item in the scrap has a flavour of this type.
+	static func scrapHasFlavor(_ type: String, _ scrap: Data) -> Bool {
+		var cursor = scrap.startIndex
+
+		func readUInt32() -> UInt32? {
+			guard cursor + 4 <= scrap.endIndex else { return nil }
+			defer { cursor += 4 }
+			return uint32(scrap, at: cursor - scrap.startIndex)
+		}
+
+		func readBytes() -> Data? {
+			guard let length = readUInt32().map(Int.init), length <= scrap.endIndex - cursor else { return nil }
+			defer { cursor += length }
+			return Data(scrap[cursor..<cursor + length])
+		}
+
+		while cursor < scrap.endIndex {
+			guard let flavorCount = readUInt32(), flavorCount <= 4096 else { return false }
+			for _ in 0..<flavorCount {
+				guard let typeData = readBytes(), readUInt32() != nil,
+					  let tagCount = readUInt32(), tagCount <= 4096 else { return false }
+				for _ in 0..<tagCount {
+					guard readBytes() != nil, readBytes() != nil else { return false }
+				}
+				guard readBytes() != nil else { return false }
+				if String(decoding: typeData, as: UTF8.self) == type { return true }
+			}
+		}
+		return false
 	}
 
 	/// Packed pasteboard: items back to back, each `u32 flavorCount`, then per flavour

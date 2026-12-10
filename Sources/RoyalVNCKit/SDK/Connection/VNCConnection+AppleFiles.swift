@@ -13,6 +13,10 @@ import Foundation
 // 2. Pointer moves carry the drag; the release drops it. The Mac answers 0x1e: the folder.
 // 3. One 0x22 file-copy session per top-level item: start upload, summary, items (depth-first,
 //    with their level), data in 32 KiB chunks, end. The Mac confirms each session (completion).
+//
+// The drag (steps 1 and 2) never got an answer from an M2 mini (2026-12-10), so
+// `uploadAppleFiles(_:toFolder:)` skips it and starts step 3 with a folder the viewer names, as
+// rootshell-vnc's live test does.
 
 enum AppleFileMessageType {
 	static let uploadRequest: UInt8 = 0x1e
@@ -27,10 +31,12 @@ enum AppleFileMessageType {
 	static let macEpochOffset: Double = 2_082_844_800
 
 	enum Command: UInt16 {
+		case startDownload = 1
 		case startUpload = 2
 		case summary = 0x64
 		case item = 0x65
 		case fileData = 0x66
+		case compressedFileData = 0x67
 		case endSession = 0x68
 		case completion = 0xc8
 		case progress = 0x12c
@@ -86,6 +92,50 @@ public extension VNCConnection {
 		mouseButtonUp(.left, x: x, y: y)
 	}
 
+	/// The Mac takes file copies (0x22), so `uploadAppleFiles(_:toFolder:)` can work.
+	var canUploadAppleFiles: Bool {
+		state.isAppleDialect && appleServerAccepts(AppleFileMessageType.fileCopy)
+	}
+
+	/// Copies files and folders straight into `folder` on the Mac (an absolute path), without a
+	/// drag. `appleUploadDidFinish` reports each top-level item. Returns the number of items sent,
+	/// or 0 if the Mac does not take files.
+	@discardableResult
+	func uploadAppleFiles(_ fileURLs: [URL], toFolder folder: String) -> Int {
+		guard canUploadAppleFiles, !fileURLs.isEmpty, folder.hasPrefix("/") else { return 0 }
+		logger.logDebug("Apple upload of \(fileURLs.count) items into \(folder)")
+		let upload = AppleUpload(handle: 0, urls: fileURLs)
+		Task { [weak self] in await self?.streamAppleUpload(upload, to: folder) }
+		return fileURLs.count
+	}
+
+	/// Copies the Mac's files or folders at `paths` into `folder` here, one file-copy session each.
+	/// `completion` runs on a background thread once every session ended, with the items written
+	/// (top level only) and whether all of them arrived whole.
+	func downloadAppleFiles(_ paths: [String], to folder: URL,
+							completion: @escaping @Sendable ([URL], Bool) -> Void) {
+		guard canUploadAppleFiles, !paths.isEmpty else {
+			completion([], false)
+			return
+		}
+		let batch = AppleDownloadBatch(count: paths.count, completion: completion)
+		var messages = [Data]()
+
+		appleDownloadLock.lock()
+		for path in paths {
+			appleUploadSession &+= 1
+			let session = appleUploadSession
+			appleDownloads[session] = AppleDownloadStream(folders: [folder], batch: batch)
+			messages.append(Self.startDownloadMessage(session: session, path: path))
+		}
+		appleDownloadLock.unlock()
+
+		logger.logDebug("Apple download of \(paths.count) items into \(folder.path)")
+		for message in messages {
+			enqueueClientToServerMessage(VNCProtocol.AppleRawMessage(messageType: AppleFileMessageType.fileCopy, data: message))
+		}
+	}
+
 	/// The drag left the remote screen without a drop: Escape cancels it on the Mac first.
 	func cancelAppleUploadDrag() {
 		guard appleUpload != nil else { return }
@@ -109,6 +159,215 @@ fileprivate extension Data {
 struct AppleUpload {
 	let handle: UInt32
 	let urls: [URL]
+}
+
+/// Downloads started together; the completion runs when the last one ends. Used by one session
+/// at a time from the receive loop.
+final class AppleDownloadBatch: @unchecked Sendable {
+	private let lock = NSLock()
+	private var remaining: Int
+	private var items = [URL]()
+	private var ok = true
+	private let completion: @Sendable ([URL], Bool) -> Void
+
+	init(count: Int, completion: @escaping @Sendable ([URL], Bool) -> Void) {
+		remaining = count
+		self.completion = completion
+	}
+
+	func sessionEnded(item: URL?, ok sessionOK: Bool) {
+		lock.lock()
+		if let item { items.append(item) }
+		ok = ok && sessionOK
+		remaining -= 1
+		let done = remaining == 0
+		let result = (items, ok)
+		lock.unlock()
+		if done { completion(result.0, result.1) }
+	}
+}
+
+/// One download session being written: the folders open at each level, the file being filled.
+struct AppleDownloadStream {
+	var folders: [URL]
+	let batch: AppleDownloadBatch
+	var topLevel: URL?
+	var file: FileHandle?
+	var fileURL: URL?
+	var modified: Date?
+	var permissions: Int?
+	var remainingData: UInt64 = 0
+	var remainingResource: UInt64 = 0
+	var inflater: ZlibStream?
+	var failed = false
+}
+
+// MARK: - Download
+extension VNCConnection {
+	static func startDownloadMessage(session: UInt32, path: String) -> Data {
+		let pathBytes = Data(path.utf8.prefix(1279))
+		var body = Data()
+		body.append(UInt32(1), bigEndian: true) // start now, not paused
+		body.append(UInt16(0), bigEndian: true)
+		body.append(UInt32(pathBytes.count), bigEndian: true)
+		body.append(pathBytes)
+		body.append(0)
+		return fileCopyMessage(.startDownload, session: session, body: body)
+	}
+
+	/// A file-copy message for a download session (from the receive loop). Item layout per
+	/// rootshell-vnc: kind at 0, resource fork size at 34, data size at 42, modification date at 58,
+	/// level at 92, mode at 94, name length at 100, name from 104.
+	func handleAppleDownload(command: UInt16, session: UInt32, body: Data) {
+		appleDownloadLock.lock()
+		guard var stream = appleDownloads[session] else {
+			appleDownloadLock.unlock()
+			return
+		}
+		appleDownloadLock.unlock()
+
+		switch AppleFileMessageType.Command(rawValue: command) {
+			case .item:
+				closeDownloadFile(&stream)
+				if !stream.failed { openDownloadItem(body, in: &stream) }
+			case .fileData:
+				if body.count >= 4 {
+					let length = min(Int(Self.uint32(body, at: 0)), body.count - 4)
+					writeDownload(Data(body.dropFirst(4).prefix(length)), to: &stream)
+				}
+			case .compressedFileData:
+				if body.count >= 10 {
+					let length = min(Int(Self.uint32(body, at: 6)), body.count - 10)
+					do {
+						if stream.inflater == nil { stream.inflater = ZlibStream() }
+						let data = try stream.inflater?.decompressedData(compressedData: Data(body.dropFirst(10).prefix(length))) ?? Data()
+						writeDownload(data, to: &stream)
+					} catch {
+						stream.failed = true
+					}
+				}
+			case .endSession:
+				closeDownloadFile(&stream)
+				// The Mac writes this status in its own (little-endian) byte order.
+				let status = body.count >= 4
+					? UInt32(body[body.startIndex]) | UInt32(body[body.startIndex + 1]) << 8
+						| UInt32(body[body.startIndex + 2]) << 16 | UInt32(body[body.startIndex + 3]) << 24
+					: 0
+				logger.logDebug("Apple download session \(session) ended with status \(status)")
+				appleDownloadLock.lock()
+				appleDownloads[session] = nil
+				appleDownloadLock.unlock()
+				stream.batch.sessionEnded(item: stream.topLevel, ok: status == 0 && !stream.failed)
+				return
+			default:
+				break
+		}
+
+		appleDownloadLock.lock()
+		appleDownloads[session] = stream
+		appleDownloadLock.unlock()
+	}
+
+	private func openDownloadItem(_ body: Data, in stream: inout AppleDownloadStream) {
+		guard body.count >= 104 else { return }
+		let start = body.startIndex
+		let kind = body[start]
+		let resourceFork = UInt64(Self.uint32(body, at: 34)) << 32 | UInt64(Self.uint32(body, at: 38))
+		let dataSize = UInt64(Self.uint32(body, at: 42)) << 32 | UInt64(Self.uint32(body, at: 46))
+		let level = Int(UInt16(body[start + 92]) << 8 | UInt16(body[start + 93]))
+		let mode = Int(UInt16(body[start + 94]) << 8 | UInt16(body[start + 95]))
+		let nameLength = Int(UInt16(body[start + 100]) << 8 | UInt16(body[start + 101]))
+		guard 104 + nameLength <= body.count, level < stream.folders.count else {
+			stream.failed = true
+			return
+		}
+		// Catalog names spell a POSIX ':' as '/'; neither may leave the folder.
+		let name = String(decoding: body[(start + 104)..<(start + 104 + nameLength)], as: UTF8.self)
+			.replacingOccurrences(of: "/", with: ":")
+		guard !name.isEmpty, name != ".", name != ".." else { return }
+
+		stream.folders.removeSubrange((level + 1)...)
+		let url = Self.unusedURL(in: stream.folders[level], name: name)
+
+		do {
+			switch kind {
+				case 2: // folder
+					try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+					stream.folders.append(url)
+				case 1: // file
+					// Exclusive and no-follow: never write through something already there.
+					let descriptor = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+					guard descriptor >= 0 else { throw VNCError.protocol(.invalidData) }
+					stream.file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+					stream.fileURL = url
+					stream.modified = Self.macDate(body, at: 58)
+					stream.permissions = mode & 0o777
+					stream.remainingData = dataSize
+					stream.remainingResource = resourceFork
+					if dataSize == 0 { closeDownloadFile(&stream) }
+				default:
+					return // symbolic links are skipped: they could point anywhere here
+			}
+			if level == 0, stream.topLevel == nil { stream.topLevel = url }
+		} catch {
+			stream.failed = true
+		}
+	}
+
+	private func writeDownload(_ data: Data, to stream: inout AppleDownloadStream) {
+		guard !stream.failed else { return }
+		var remaining = data[...]
+		if stream.remainingData > 0 {
+			let count = Int(min(UInt64(remaining.count), stream.remainingData))
+			do {
+				try stream.file?.write(contentsOf: remaining.prefix(count))
+			} catch {
+				stream.failed = true
+				return
+			}
+			stream.remainingData -= UInt64(count)
+			remaining = remaining.dropFirst(count)
+			if stream.remainingData == 0 { closeDownloadFile(&stream) }
+		}
+		// Resource forks have no place here; they are read and dropped.
+		stream.remainingResource -= min(UInt64(remaining.count), stream.remainingResource)
+	}
+
+	private func closeDownloadFile(_ stream: inout AppleDownloadStream) {
+		try? stream.file?.close()
+		stream.file = nil
+		if let url = stream.fileURL {
+			var attributes: [FileAttributeKey: Any] = [:]
+			attributes[.modificationDate] = stream.modified
+			attributes[.posixPermissions] = stream.permissions
+			try? FileManager.default.setAttributes(attributes, ofItemAtPath: url.path)
+		}
+		stream.fileURL = nil
+	}
+
+	/// `name` in `folder`, or "name 2", "name 3"… if taken.
+	private static func unusedURL(in folder: URL, name: String) -> URL {
+		var url = folder.appendingPathComponent(name)
+		var number = 2
+		let base = (name as NSString).deletingPathExtension
+		let ext = (name as NSString).pathExtension
+		while FileManager.default.fileExists(atPath: url.path) {
+			url = folder.appendingPathComponent(ext.isEmpty ? "\(base) \(number)" : "\(base) \(number).\(ext)")
+			number += 1
+		}
+		return url
+	}
+
+	/// Mac UTCDateTime: u16 high seconds, u32 low seconds, u16 1/65536 fraction; zero is none.
+	private static func macDate(_ data: Data, at offset: Int) -> Date? {
+		guard data.count >= offset + 8 else { return nil }
+		let start = data.startIndex + offset
+		let high = UInt64(UInt16(data[start]) << 8 | UInt16(data[start + 1]))
+		let low = UInt64(uint32(data, at: offset + 2))
+		let seconds = high << 32 | low
+		guard seconds > 0 else { return nil }
+		return Date(timeIntervalSince1970: Double(seconds) - AppleFileMessageType.macEpochOffset)
+	}
 }
 
 extension VNCConnection {
@@ -142,14 +401,60 @@ extension VNCConnection {
 		Task { [weak self] in await self?.streamAppleUpload(upload, to: folder) }
 	}
 
-	/// 0x20 from the Mac: what is being dragged on its screen (for downloads, not supported yet).
-	/// Header: type, 3 padding, u32 handle, u32 uncompressed size, u32 compressed size.
+	/// 0x20 from the Mac: what is being dragged on its screen (per rootshell-vnc; an M2 mini never
+	/// sent one to us, asked with 0x0e or not, 2026-12-10). Read and logged only. Header: type,
+	/// 3 padding, u32 handle, u32 uncompressed size, u32 compressed size; then a zlib packed scrap
+	/// with a `public.file-url` flavour per item.
 	func handleAppleDragReply() async throws {
 		let header = try await connection.readBuffered(length: 15)
+		let size = Int(Self.uint32(header, at: 7))
 		let compressed = Int(Self.uint32(header, at: 11))
-		guard compressed <= AppleMessageType.maximumReceiveSize else { throw VNCError.protocol(.invalidData) }
-		if compressed > 0 { _ = try await connection.readBuffered(length: compressed) }
-		logger.logDebug("Apple drag reply (\(compressed) bytes) ignored")
+		guard compressed <= AppleMessageType.maximumReceiveSize, size <= AppleMessageType.maximumReceiveSize else {
+			throw VNCError.protocol(.invalidData)
+		}
+		let data = compressed > 0 ? try await connection.readBuffered(length: compressed) : Data()
+
+		// The framing is consumed; a reply we cannot read must not end the session.
+		var paths = [String]()
+		if size > 0, !data.isEmpty, let scrap = try? ZlibOneShot.inflate(data, maxOutput: size) {
+			paths = Self.fileURLPaths(inPackedScrap: scrap)
+		}
+		logger.logDebug("Apple drag reply: \(paths)")
+	}
+
+	/// The paths of the `public.file-url` flavours in a packed scrap, in order.
+	static func fileURLPaths(inPackedScrap scrap: Data) -> [String] {
+		var cursor = scrap.startIndex
+		var paths = [String]()
+
+		func readUInt32() -> UInt32? {
+			guard cursor + 4 <= scrap.endIndex else { return nil }
+			defer { cursor += 4 }
+			return uint32(scrap, at: cursor - scrap.startIndex)
+		}
+
+		func readBytes() -> Data? {
+			guard let length = readUInt32().map(Int.init), length <= scrap.endIndex - cursor else { return nil }
+			defer { cursor += length }
+			return Data(scrap[cursor..<cursor + length])
+		}
+
+		while cursor < scrap.endIndex {
+			guard let flavorCount = readUInt32(), flavorCount <= 4096 else { return paths }
+			for _ in 0..<flavorCount {
+				guard let typeData = readBytes(), readUInt32() != nil,
+					  let tagCount = readUInt32(), tagCount <= 4096 else { return paths }
+				for _ in 0..<tagCount {
+					guard readBytes() != nil, readBytes() != nil else { return paths }
+				}
+				guard let value = readBytes() else { return paths }
+				if String(decoding: typeData, as: UTF8.self) == "public.file-url",
+				   let url = URL(string: String(decoding: value, as: UTF8.self)), url.isFileURL, !url.path.isEmpty {
+					paths.append(url.path)
+				}
+			}
+		}
+		return paths
 	}
 
 	/// 0x22 from the Mac: progress and completion of our uploads (downloads are not supported yet).
@@ -162,6 +467,14 @@ extension VNCConnection {
 		let payload = try await connection.readBuffered(length: length)
 		let command = UInt16(payload[payload.startIndex + 2]) << 8 | UInt16(payload[payload.startIndex + 3])
 		let session = Self.uint32(payload, at: 4)
+
+		appleDownloadLock.lock()
+		let isDownload = appleDownloads[session] != nil
+		appleDownloadLock.unlock()
+		if isDownload {
+			handleAppleDownload(command: command, session: session, body: Data(payload.dropFirst(8)))
+			return
+		}
 
 		if command == AppleFileMessageType.Command.completion.rawValue, payload.count >= 10 {
 			let status = Int16(bitPattern: UInt16(payload[payload.startIndex + 8]) << 8 | UInt16(payload[payload.startIndex + 9]))

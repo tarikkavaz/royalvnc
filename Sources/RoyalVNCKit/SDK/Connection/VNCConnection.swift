@@ -64,6 +64,20 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	var appleUploadSession: UInt32 = 0
 	var lastAppleUploadPoint: (x: UInt16, y: UInt16) = (0, 0)
 
+	/// Called on a background thread with the item names when files are copied in Finder on the
+	/// Mac. Their names are not handed on as text, and the Mac does not send the files themselves.
+	public var appleRemoteFilesCopied: ((VNCConnection, [String]) -> Void)?
+
+	/// Called on a background thread with text copied on the Mac, before it goes on this Mac's
+	/// pasteboard (Finder's Copy as Pathname arrives this way).
+	public var appleRemoteTextCopied: ((VNCConnection, String) -> Void)?
+
+
+	// Apple file download (VNCConnection+AppleFiles.swift): guarded by appleDownloadLock, used
+	// from the receive loop and from the caller of downloadAppleFiles.
+	let appleDownloadLock = NSLock()
+	var appleDownloads: [UInt32: AppleDownloadStream] = [:]
+
 	// MARK: - Private Properties
 	private let queue = DispatchQueue(label: "com.royalapps.royalvnc.connectionqueue",
 									  attributes: .concurrent)
