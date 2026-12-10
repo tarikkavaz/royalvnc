@@ -83,6 +83,27 @@ private extension VNCConnection {
 		// A rekey in this update applies from the next record on, before our next request.
 		try applyPendingAppleRekey()
 
+		// After SetDisplay the Mac may start the new display with its own pixel format; send ours
+		// again before the full request (16-bit inside the record layer came out black otherwise).
+		if state.appleResendPixelFormat {
+			state.appleResendPixelFormat = false
+
+			if let pixelFormat = state.pixelFormat {
+				try await VNCProtocol.SetPixelFormat(pixelFormat: pixelFormat).send(connection: connection)
+				logger.logDebug("Sent the pixel format again after a display switch")
+			}
+
+			// After SetDisplay the Mac answers update requests no more (seen on an M2 mini: one
+			// picture, then nothing). Apple's auto updates (message 9) make it push changes itself.
+			try await sendAppleAutoUpdate()
+			startAppleAutoUpdateRefresh()
+		}
+
+		// With auto updates on, the Mac pushes changes: only the full request after a switch goes out.
+		if state.appleAutoUpdateActive, state.incrementalUpdatesEnabled {
+			return
+		}
+
 		/*
 		// Write out the framebuffer for testing purposes
 		try framebuffer.writeSurface()

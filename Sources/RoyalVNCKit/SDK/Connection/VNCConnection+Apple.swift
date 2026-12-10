@@ -19,6 +19,31 @@ public extension VNCConnection {
 	/// The remote session is curtained: the Mac's own display shows a lock screen.
 	var isAppleCurtained: Bool { state.isAppleDialect && !state.appleOnConsole }
 
+	/// The Mac's displays and where each one sits in the combined desktop, in the server's order.
+	/// Empty until the Mac has sent its layout. Changes arrive through `appleSessionStateDidChange`.
+	var appleDisplays: [VNCAppleDisplay] { state.isAppleDialect ? state.appleDisplays : [] }
+
+	/// The Mac accepts SetDisplay (0x0d), which shows one of its displays instead of all of them.
+	var canSelectAppleDisplay: Bool {
+		guard state.isAppleDialect, let bitmap = state.appleCommandBitmap else { return false }
+		return VNCProtocol.AppleServerCapabilities.bitmap(bitmap, accepts: AppleMessageType.setDisplay)
+	}
+
+	/// Asks the Mac to show only the display with this ID (from `appleDisplays`), or all of them
+	/// side by side with nil. The Mac answers with a new layout; the picture follows it.
+	func selectAppleDisplay(id: UInt32?) {
+		guard canSelectAppleDisplay else { return }
+
+		// Byte 1 is the "global" flag: all displays, with the ID 0xFFFFFFFF (per rootshell-vnc).
+		var data = Data([AppleMessageType.setDisplay, id == nil ? 1 : 0, 0, 0])
+		data.append(id ?? UInt32.max, bigEndian: true)
+
+		state.applePendingDisplayID = id ?? UInt32.max
+		logger.logDebug("Apple SetDisplay \(id.map(String.init) ?? "all")")
+		enqueueClientToServerMessage(VNCProtocol.AppleRawMessage(messageType: AppleMessageType.setDisplay,
+																data: data))
+	}
+
 	/// Turns curtain mode on (with an optional note shown on the Mac's screen) or off. The result
 	/// arrives later through `appleSessionStateDidChange`, after the Mac has switched sessions.
 	func setAppleCurtain(enabled: Bool, message: String = "") {
@@ -46,13 +71,67 @@ public extension VNCConnection {
 	}
 }
 
+// MARK: - Auto Updates
+extension VNCConnection {
+	/// Message 9: `09 00 0001 i32 interval_ms u16 x u16 y u16 width u16 height` (per rootshell-vnc).
+	/// Interval 0 means as fast as changes come. Covers the whole current framebuffer.
+	static func appleAutoUpdateMessage(width: UInt16, height: UInt16) -> Data {
+		var data = Data([AppleMessageType.autoFrameUpdate, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+		data.append(width, bigEndian: true)
+		data.append(height, bigEndian: true)
+		return data
+	}
+
+	/// Turns auto updates on, or points them at a new framebuffer size. From the receive loop.
+	func sendAppleAutoUpdate() async throws {
+		guard let framebuffer, state.isAppleDialect, let bitmap = state.appleCommandBitmap,
+			  VNCProtocol.AppleServerCapabilities.bitmap(bitmap, accepts: AppleMessageType.autoFrameUpdate) else { return }
+
+		try await connection.write(data: Self.appleAutoUpdateMessage(width: framebuffer.size.width,
+																	  height: framebuffer.size.height))
+		state.appleAutoUpdateActive = true
+		logger.logDebug("Apple auto updates on for \(framebuffer.size.width)x\(framebuffer.size.height)")
+	}
+
+	/// The Mac lets auto updates lapse; rootshell-vnc renews them every 10 seconds.
+	func startAppleAutoUpdateRefresh() {
+		guard state.appleAutoUpdateActive, !state.appleAutoUpdateRefreshRunning else { return }
+		state.appleAutoUpdateRefreshRunning = true
+
+		Task { [weak self] in
+			while true {
+				try? await Task.sleep(nanoseconds: 10_000_000_000)
+
+				guard let self, !self.state.disconnectRequested, let framebuffer = self.framebuffer else { return }
+
+				let message = Self.appleAutoUpdateMessage(width: framebuffer.size.width, height: framebuffer.size.height)
+				self.enqueueClientToServerMessage(VNCProtocol.AppleRawMessage(messageType: AppleMessageType.autoFrameUpdate,
+																			  data: message))
+			}
+		}
+	}
+}
+
+/// One display of a Mac, placed in the combined desktop (pixels, top left origin).
+public struct VNCAppleDisplay: Sendable, Equatable {
+	/// The Mac's display ID, used by `selectAppleDisplay(id:)`.
+	public let id: UInt32
+	public let x: Int
+	public let y: Int
+	public let width: Int
+	public let height: Int
+	public let flags: UInt32
+}
+
 // MARK: - Message Types
 enum AppleMessageType {
+	static let autoFrameUpdate: UInt8 = 0x09
 	static let setMode: UInt8 = 0x0a
 	static let setEncryption: UInt8 = 0x12
 	/// The rectangle carrying the wrapped record-layer keys.
 	static let rekeyEncoding: Int32 = 1103
 	static let sessionVisibility: UInt8 = 0x0c
+	static let setDisplay: UInt8 = 0x0d
 	static let pasteboardRequest: UInt8 = 0x0b
 	static let pasteboardNotice: UInt8 = 0x14
 	static let autoPasteboard: UInt8 = 0x15
@@ -363,15 +442,76 @@ extension VNCConnection {
 
 		let curtainAvailable = flags & 0x02 != 0
 		let onConsole = flags & 0x04 != 0
+		let displays = Self.appleDisplays(fromDisplayInfo2: payload) ?? state.appleDisplays
 
-		guard curtainAvailable != state.appleCurtainAvailable || onConsole != state.appleOnConsole else { return }
+		// The layout that follows SetDisplay is its answer. The Mac sends no new desktop size: the
+		// viewer adopts the chosen display's size and asks for the whole picture again (per
+		// rootshell-vnc's display selection tests).
+		if let pendingID = state.applePendingDisplayID {
+			state.applePendingDisplayID = nil
+
+			let size: (width: Int, height: Int)? = if pendingID == UInt32.max {
+				displays.isEmpty ? nil : (displays.map { $0.x + $0.width }.max()!, displays.map { $0.y + $0.height }.max()!)
+			} else {
+				displays.first(where: { $0.id == pendingID }).map { ($0.width, $0.height) }
+			}
+
+			if let size, let framebuffer,
+			   let width = UInt16(exactly: size.width), let height = UInt16(exactly: size.height) {
+				logger.logDebug("Apple display \(pendingID == UInt32.max ? "all" : String(pendingID)) shown: \(width)x\(height)")
+				framebuffer.resize(to: VNCSize(width: width, height: height))
+				state.incrementalUpdatesEnabled = false
+				state.appleResendPixelFormat = true
+			}
+		}
+
+		guard curtainAvailable != state.appleCurtainAvailable
+				|| onConsole != state.appleOnConsole
+				|| displays != state.appleDisplays else { return }
 
 		state.appleCurtainAvailable = curtainAvailable
 		state.appleOnConsole = onConsole
+		state.appleDisplays = displays
 
-		logger.logDebug("Apple session state: curtainAvailable=\(curtainAvailable) onConsole=\(onConsole)")
+		logger.logDebug("Apple session state: curtainAvailable=\(curtainAvailable) onConsole=\(onConsole) displays=\(displays)")
 
 		appleSessionStateDidChange?(self)
+	}
+
+	/// The display records in DisplayInfo2 (layout per rootshell-vnc): after the u16 length, a u16
+	/// display count at offset 20, then 56-byte records from offset 22, each with the u32 display ID
+	/// at 16, its bounds at 28 as u16 top, left, bottom, right, and u32 flags at 36.
+	static func appleDisplays(fromDisplayInfo2 payload: Data) -> [VNCAppleDisplay]? {
+		guard payload.count >= 22 else { return nil }
+
+		func uint16(_ offset: Int) -> Int {
+			let start = payload.startIndex + offset
+			return Int(payload[start]) << 8 | Int(payload[start + 1])
+		}
+
+		let count = uint16(20)
+		let recordSize = 56
+
+		guard count > 0, count <= 16, payload.count >= 22 + count * recordSize else { return nil }
+
+		var displays = [VNCAppleDisplay]()
+
+		for index in 0..<count {
+			let record = 22 + index * recordSize
+			let top = uint16(record + 28)
+			let left = uint16(record + 30)
+			let bottom = uint16(record + 32)
+			let right = uint16(record + 34)
+
+			guard right > left, bottom > top else { return nil }
+
+			displays.append(VNCAppleDisplay(id: uint32(payload, at: record + 16),
+											x: left, y: top,
+											width: right - left, height: bottom - top,
+											flags: uint32(payload, at: record + 36)))
+		}
+
+		return displays
 	}
 }
 
@@ -419,6 +559,7 @@ extension VNCProtocol {
 			case none                 // 1100 cursor position
 			case displayInfo          // 1101: 8 bytes, u16 count, 0x1c per screen
 			case lengthPrefixed16     // 1107 vendor keysyms, 1109 keyboard source
+			case fixed(Int)           // -300 ServerDisplayInfo: 24 bytes per display
 		}
 
 		let encodingType: VNCEncodingType
@@ -438,6 +579,8 @@ extension VNCProtocol {
 				case .lengthPrefixed16:
 					let length = Int(try await connection.readUInt16())
 					if length > 0 { try await connection.readPadding(length: length) }
+				case .fixed(let length):
+					try await connection.readPadding(length: length)
 			}
 		}
 	}
@@ -446,7 +589,10 @@ extension VNCProtocol {
 		.init(encodingType: VNCEncodingType(Int32(1100)), framing: .none),
 		.init(encodingType: VNCEncodingType(Int32(1101)), framing: .displayInfo),
 		.init(encodingType: VNCEncodingType(Int32(1107)), framing: .lengthPrefixed16),
-		.init(encodingType: VNCEncodingType(Int32(1109)), framing: .lengthPrefixed16)
+		.init(encodingType: VNCEncodingType(Int32(1109)), framing: .lengthPrefixed16),
+		// u32 display ID, i32 x, i32 y, u32 width, u32 height, u32 flags (per rootshell-vnc).
+		// DisplayInfo2 carries the same layout, so this one is only stepped over.
+		.init(encodingType: VNCEncodingType(Int32(-300)), framing: .fixed(24))
 	]
 }
 

@@ -32,6 +32,15 @@ extension VNCConnection {
 		var appleCommandBitmap: Data?
 		var appleCurtainAvailable = false
 		var appleOnConsole = true
+		/// The Mac's displays, from DisplayInfo2.
+		var appleDisplays: [VNCAppleDisplay] = []
+		/// Sent with SetDisplay, cleared by the layout that answers it.
+		var applePendingDisplayID: UInt32?
+		/// Set by a display switch: send the pixel format again before the next request.
+		var appleResendPixelFormat = false
+		/// Apple's auto updates (message 9) are on: the Mac pushes changes without requests.
+		var appleAutoUpdateActive = false
+		var appleAutoUpdateRefreshRunning = false
 		var appleClipboardRequestID: UInt32 = 0
 		/// The last text that came from the server, so it is not sent straight back.
 		var appleLastRemoteText: String?

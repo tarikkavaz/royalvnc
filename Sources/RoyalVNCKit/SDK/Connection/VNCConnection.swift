@@ -170,6 +170,9 @@ public final class VNCConnection: NSObjectOrAnyObject {
 				VNCEncodingType(Int32(1101)),
 				VNCEncodingType(Int32(1107)),
 				VNCEncodingType(Int32(1109)),
+				// ServerDisplayInfo: per rootshell-vnc, a Mac in Standard mode honours SetDisplay
+				// only when the viewer lists it.
+				VNCEncodingType(Int32(-300)),
 				VNCPseudoEncodingType.desktopSize.rawValue,
 				VNCPseudoEncodingType.lastRect.rawValue,
 				VNCPseudoEncodingType.cursor.rawValue

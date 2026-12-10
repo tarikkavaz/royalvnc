@@ -79,6 +79,10 @@ private extension VNCConnection {
 																			width: region.size.width,
 																			height: region.size.height)
 
+		if !incremental {
+			logger.logDebug("Requesting a full framebuffer update of \(region.size.width)x\(region.size.height)")
+		}
+
 		try await sendMessage(framebufferUpdateRequest)
 	}
 

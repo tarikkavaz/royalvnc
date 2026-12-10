@@ -42,7 +42,14 @@ extension VNCProtocol {
 		}
 
 		func accepts(_ command: UInt8) -> Bool {
-			let byte = commandBitmap[commandBitmap.startIndex + Int(command >> 3)]
+			Self.bitmap(commandBitmap, accepts: command)
+		}
+
+		static func bitmap(_ commandBitmap: Data, accepts command: UInt8) -> Bool {
+			let index = Int(command >> 3)
+			guard index < commandBitmap.count else { return false }
+
+			let byte = commandBitmap[commandBitmap.startIndex + index]
 
 			return byte & (0x80 >> (command & 7)) != 0
 		}
