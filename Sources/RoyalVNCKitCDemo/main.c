@@ -137,6 +137,10 @@ char* authenticationTypeToString(RVNC_AUTHENTICATIONTYPE authenticationType) {
             return "Apple Remote Desktop";
         case RVNC_AUTHENTICATIONTYPE_ULTRAVNCMSLOGONII:
             return "Ultra VNC MS Logon II";
+        case RVNC_AUTHENTICATIONTYPE_RSAAES_PASSWORD:
+            return "RSA-AES (password)";
+        case RVNC_AUTHENTICATIONTYPE_RSAAES_USERNAMEPASSWORD:
+            return "RSA-AES (username and password)";
     }
 }
 

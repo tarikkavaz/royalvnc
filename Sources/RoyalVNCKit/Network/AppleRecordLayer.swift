@@ -109,7 +109,7 @@ enum AppleRecordFormat {
 }
 
 /// Seals outgoing messages into records. Callers serialize: records only decrypt in order.
-final class AppleRecordSealer {
+final class AppleRecordSealer: RecordSealer {
 	private let cipher: AppleCBCStream
 	private var sequence: UInt32 = 0
 
@@ -176,6 +176,15 @@ final class AppleRecordOpener {
 		}
 
 		return clear.subdata(in: clear.startIndex + 2..<clear.startIndex + 2 + bodyLength)
+	}
+}
+
+extension AppleRecordOpener: RecordOpener {
+	/// The SHA-1 trailer sits inside the ciphertext, so nothing follows a record.
+	var trailerLength: Int { 0 }
+
+	func open(lengthHeader: Data, record: Data) throws -> Data {
+		try open(record)
 	}
 }
 #endif

@@ -72,6 +72,11 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// pasteboard (Finder's Copy as Pathname arrives this way).
 	public var appleRemoteTextCopied: ((VNCConnection, String) -> Void)?
 
+	/// RSA-AES (RA2): called on a background thread with the SHA-256 fingerprint of the server's
+	/// public key (its RFB key message), before any credential is sent. Call the completion with
+	/// true to go on. Without a handler every key is accepted.
+	public var rsaAESServerKeyTrustHandler: ((VNCConnection, Data, @escaping (Bool) -> Void) -> Void)?
+
 
 	// Apple file download (VNCConnection+AppleFiles.swift): guarded by appleDownloadLock, used
 	// from the receive loop and from the caller of downloadAppleFiles.

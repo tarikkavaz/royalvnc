@@ -11,6 +11,10 @@ public enum VNCAuthenticationType: Int {
 	case vnc
 	case appleRemoteDesktop
 	case ultraVNCMSLogonII
+	/// RSA-AES (RA2) where the server asks for a password only.
+	case rsaAESPassword
+	/// RSA-AES (RA2) where the server asks for a username and password (a system login).
+	case rsaAESUsernamePassword
 }
 
 public extension VNCAuthenticationType {
@@ -22,6 +26,10 @@ public extension VNCAuthenticationType {
 				true
 			case .ultraVNCMSLogonII:
 				true
+			case .rsaAESPassword:
+				false
+			case .rsaAESUsernamePassword:
+				true
 		}
 	}
 
@@ -32,6 +40,10 @@ public extension VNCAuthenticationType {
 			case .appleRemoteDesktop:
 				true
 			case .ultraVNCMSLogonII:
+				true
+			case .rsaAESPassword:
+				true
+			case .rsaAESUsernamePassword:
 				true
 		}
 	}

@@ -13,6 +13,10 @@ public extension VNCError {
 		case ardAuthenticationFailed
 		case ultraVNCMSLogonIIAuthenticationFailed
 		case encryptionFailed
+		/// RSA-AES: the server's key was not trusted (the user declined it).
+		case serverKeyNotTrusted
+		/// RSA-AES: the handshake failed on this side (a bad key, random or hash).
+		case rsaAESHandshakeFailed(reason: String)
 
 		// MARK: - LocalizedError
 		public var errorDescription: String? {
@@ -34,6 +38,10 @@ public extension VNCError {
 					return "UltraVNC MS-Logon II authentication failed."
 				case .encryptionFailed:
 					return "Encryption failed."
+				case .serverKeyNotTrusted:
+					return "The server's key was not trusted."
+				case .rsaAESHandshakeFailed(let reason):
+					return "The encrypted handshake failed. \(reason)"
 			}
 		}
 	}

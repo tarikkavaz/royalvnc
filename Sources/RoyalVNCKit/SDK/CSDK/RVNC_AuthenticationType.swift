@@ -15,6 +15,10 @@ extension RVNC_AUTHENTICATIONTYPE {
                 .appleRemoteDesktop
             case RVNC_AUTHENTICATIONTYPE_ULTRAVNCMSLOGONII:
                 .ultraVNCMSLogonII
+            case RVNC_AUTHENTICATIONTYPE_RSAAES_PASSWORD:
+                .rsaAESPassword
+            case RVNC_AUTHENTICATIONTYPE_RSAAES_USERNAMEPASSWORD:
+                .rsaAESUsernamePassword
             default:
                 fatalError("Unknown authentication type: \(self)")
         }
@@ -30,6 +34,10 @@ extension VNCAuthenticationType {
                 RVNC_AUTHENTICATIONTYPE_APPLEREMOTEDESKTOP
             case .ultraVNCMSLogonII:
                 RVNC_AUTHENTICATIONTYPE_ULTRAVNCMSLOGONII
+            case .rsaAESPassword:
+                RVNC_AUTHENTICATIONTYPE_RSAAES_PASSWORD
+            case .rsaAESUsernamePassword:
+                RVNC_AUTHENTICATIONTYPE_RSAAES_USERNAMEPASSWORD
         }
     }
 }

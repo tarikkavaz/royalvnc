@@ -6,8 +6,21 @@ import Foundation
 
 import Dispatch
 
-/// Passes bytes straight through until Apple's record layer is switched on, then seals every write
-/// and opens every read (see AppleRecordLayer.swift). The protocol code above never notices.
+/// Seals outgoing messages into records, length prefix included.
+protocol RecordSealer: AnyObject {
+	func seal(_ message: Data) throws -> Data
+}
+
+/// Opens incoming records. A record is a u16 length, that many bytes and `trailerLength` more.
+protocol RecordOpener: AnyObject {
+	var trailerLength: Int { get }
+
+	func open(lengthHeader: Data, record: Data) throws -> Data
+}
+
+/// Passes bytes straight through until a record layer is switched on (Apple's, see
+/// AppleRecordLayer.swift, or RSA-AES, see RA2RecordLayer.swift), then seals every write and opens
+/// every read. The protocol code above never notices.
 final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 	private let inner: Inner
 
@@ -19,8 +32,8 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 	private var readBuffer = Data()
 
 #if canImport(CommonCrypto) && canImport(CryptoKit)
-	private var sealer: AppleRecordSealer?
-	private var opener: AppleRecordOpener?
+	private var sealer: RecordSealer?
+	private var opener: RecordOpener?
 #endif
 
 	init(settings: NetworkConnectionSettings) {
@@ -64,7 +77,7 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 	/// records after it use the new key. Writes sealed before the swap still go out first.
 	func rekeyAppleRecordLayer(keys: AppleRecordKeys) -> Bool {
 #if canImport(CommonCrypto) && canImport(CryptoKit)
-		guard opener != nil,
+		guard opener is AppleRecordOpener,
 			  let sealer = AppleRecordSealer(keys: keys),
 			  let opener = AppleRecordOpener(keys: keys) else {
 			return false
@@ -84,7 +97,36 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 
 	var isAppleRecordLayerEnabled: Bool {
 #if canImport(CommonCrypto) && canImport(CryptoKit)
-		opener != nil
+		opener is AppleRecordOpener
+#else
+		false
+#endif
+	}
+
+	/// Switches both directions to RSA-AES records. Call between messages, with no read or write
+	/// in flight. Returns false where the platform has no AES.
+	func enableRA2RecordLayer(sendKey: Data, receiveKey: Data) -> Bool {
+#if canImport(CommonCrypto) && canImport(CryptoKit)
+		guard let sealer = RA2RecordSealer(key: sendKey),
+			  let opener = RA2RecordOpener(key: receiveKey) else {
+			return false
+		}
+
+		writeLock.lock()
+		self.sealer = sealer
+		writeLock.unlock()
+
+		self.opener = opener
+
+		return true
+#else
+		return false
+#endif
+	}
+
+	var isRA2RecordLayerEnabled: Bool {
+#if canImport(CommonCrypto) && canImport(CryptoKit)
+		opener is RA2RecordOpener
 #else
 		false
 #endif
@@ -99,8 +141,8 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 			while readBuffer.count < max(minimumLength, 1) {
 				let lengthBytes = try await readInner(exactly: 2)
 				let length = Int(lengthBytes[lengthBytes.startIndex]) << 8 | Int(lengthBytes[lengthBytes.startIndex + 1])
-				let record = try await readInner(exactly: length)
-				readBuffer.append(try opener.open(record))
+				let record = try await readInner(exactly: length + opener.trailerLength)
+				readBuffer.append(try opener.open(lengthHeader: lengthBytes, record: record))
 			}
 		}
 #endif

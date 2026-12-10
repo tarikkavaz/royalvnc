@@ -109,6 +109,11 @@ private extension VNCConnection {
 
 		if supportedSecurityTypes.contains(.none) {
 			chosenSecurityType = .none
+		} else if Self.isRSAAESAvailable, supportedSecurityTypes.contains(.rsaAES256) {
+			// Encrypted RSA-AES before the clear password types (TigerVNC offers both).
+			chosenSecurityType = .rsaAES256
+		} else if Self.isRSAAESAvailable, supportedSecurityTypes.contains(.rsaAES) {
+			chosenSecurityType = .rsaAES
 		} else if supportedSecurityTypes.contains(.diffieHellman) {
 			chosenSecurityType = .diffieHellman
 		} else if supportedSecurityTypes.contains(.ultraVNCMSLogonII) {
@@ -162,6 +167,13 @@ private extension VNCConnection {
 				shouldRequestSecurityTypeResult = true
 
 				try await performUltraVNCMSLogonIIAuthentication()
+#if canImport(Security) && canImport(CommonCrypto) && canImport(CryptoKit)
+			case .rsaAES, .rsaAES256:
+				// The SecurityResult that follows already comes in an encrypted record.
+				shouldRequestSecurityTypeResult = true
+
+				try await performRSAAESAuthentication(is256: securityType == .rsaAES256)
+#endif
 //			case .tight:
 //				shouldRequestSecurityTypeResult = true
 //				isTightSecurityEnabled = true
@@ -176,6 +188,14 @@ private extension VNCConnection {
 		}
 
 		try await sendClientInit()
+	}
+
+	static var isRSAAESAvailable: Bool {
+#if canImport(Security) && canImport(CommonCrypto) && canImport(CryptoKit)
+		true
+#else
+		false
+#endif
 	}
 
 	func performVNCAuthentication() async throws {
