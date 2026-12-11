@@ -146,7 +146,10 @@ private extension VNCConnection {
 
 		logger.logDebug("Received Clipboard Text from Server")
 
-		guard settings.isClipboardRedirectionEnabled else { return }
+		guard settings.isClipboardRedirectionEnabled else {
+			clipboardTextReceived?(self, text)
+			return
+		}
 
 		clipboardMonitor.setTextFromServer(text)
 	}

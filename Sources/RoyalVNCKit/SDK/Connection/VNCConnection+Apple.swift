@@ -345,7 +345,7 @@ extension VNCConnection {
 		let body = try await connection.readBuffered(length: 7)
 		let command = UInt16(body[body.startIndex + 5]) << 8 | UInt16(body[body.startIndex + 6])
 
-		guard command == 2, settings.isClipboardRedirectionEnabled else { return }
+		guard command == 2, settings.isClipboardRedirectionEnabled || clipboardTextReceived != nil else { return }
 
 		state.appleClipboardRequestID &+= 1
 
@@ -371,7 +371,7 @@ extension VNCConnection {
 		let compressed = compressedLength > 0 ? try await connection.readBuffered(length: compressedLength) : Data()
 
 		// The framing is consumed; a scrap we cannot read must not end the session.
-		guard settings.isClipboardRedirectionEnabled,
+		guard settings.isClipboardRedirectionEnabled || clipboardTextReceived != nil,
 			  uncompressedLength > 0, !compressed.isEmpty,
 			  let scrap = try? ZlibOneShot.inflate(compressed, maxOutput: uncompressedLength) else {
 			return
@@ -394,6 +394,10 @@ extension VNCConnection {
 
 		appleRemoteTextCopied?(self, text)
 		state.appleLastRemoteText = text
+		guard settings.isClipboardRedirectionEnabled else {
+			clipboardTextReceived?(self, text)
+			return
+		}
 		clipboard.text = text
 	}
 

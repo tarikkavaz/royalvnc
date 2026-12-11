@@ -42,6 +42,24 @@ public extension VNCConnection {
 	}
 }
 
+// MARK: - Clipboard
+public extension VNCConnection {
+	/// Subspace: true once the server speaks Apple's RFB 3.889 dialect (a Mac), so apps can
+	/// choose Mac shortcuts (Cmd-V instead of Ctrl-V).
+	var isAppleDialect: Bool { state.isAppleDialect }
+
+	/// Subspace: puts text on the server's clipboard, for apps that handle the clipboard
+	/// themselves (redirection off). Macs get it as Apple pasteboard data, which modern Mac apps
+	/// can paste; other servers get ClientCutText.
+	func sendClipboardText(_ text: String) {
+		if state.isAppleDialect {
+			enqueueApplePasteboardText(text)
+		} else {
+			enqueueClientCutTextMessage(text)
+		}
+	}
+}
+
 // MARK: - Mouse Input
 public extension VNCConnection {
 #if canImport(ObjectiveC)

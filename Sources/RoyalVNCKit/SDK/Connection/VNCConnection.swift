@@ -72,6 +72,12 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// pasteboard (Finder's Copy as Pathname arrives this way).
 	public var appleRemoteTextCopied: ((VNCConnection, String) -> Void)?
 
+	/// Subspace: called on a background thread with text the server copied (ServerCutText, or the
+	/// Mac's pasteboard in the Apple dialect) while clipboard redirection is off, for apps that
+	/// handle the clipboard themselves (iOS, where reading the pasteboard asks the user). Send text
+	/// the other way with `sendClipboardText(_:)`.
+	public var clipboardTextReceived: ((VNCConnection, String) -> Void)?
+
 	/// RSA-AES (RA2): called on a background thread with the SHA-256 fingerprint of the server's
 	/// public key (its RFB key message), before any credential is sent. Call the completion with
 	/// true to go on. Without a handler every key is accepted.
