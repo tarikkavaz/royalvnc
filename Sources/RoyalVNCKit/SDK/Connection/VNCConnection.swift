@@ -78,6 +78,10 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// the other way with `sendClipboardText(_:)`.
 	public var clipboardTextReceived: ((VNCConnection, String) -> Void)?
 
+	/// Subspace: called once on a background thread when the first framebuffer update of the
+	/// connection has arrived, so the app can cover the window until there is a picture.
+	public var firstPictureReceived: ((VNCConnection) -> Void)?
+
 	/// RSA-AES (RA2): called on a background thread with the SHA-256 fingerprint of the server's
 	/// public key (its RFB key message), before any credential is sent. Call the completion with
 	/// true to go on. Without a handler every key is accepted.
@@ -461,6 +465,7 @@ private extension VNCConnection {
 
 			startReceiveLoop()
 			startSendLoop()
+			startFirstPictureWatchdog()
 		}
 	}
 

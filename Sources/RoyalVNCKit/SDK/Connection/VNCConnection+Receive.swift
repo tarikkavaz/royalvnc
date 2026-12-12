@@ -89,6 +89,11 @@ private extension VNCConnection {
 
 		logger.logDebug("Received Framebuffer Update: \(framebufferUpdate)")
 
+		if !state.firstPictureReceived {
+			state.firstPictureReceived = true
+			firstPictureReceived?(self)
+		}
+
 		// A rekey in this update applies from the next record on, before our next request.
 		try applyPendingAppleRekey()
 

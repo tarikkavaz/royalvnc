@@ -110,6 +110,38 @@ extension VNCConnection {
 			}
 		}
 	}
+
+	/// A Mac sometimes drops the update request after connecting and never sends a picture, while
+	/// input still works (seen on an M2 mini; another viewer connecting brought it back). We only
+	/// ask again after an update, so the window would stay black. If no update has come 2 seconds
+	/// after connecting, ask again for the whole screen and, on a Mac, turn on auto updates (the
+	/// fix for the same stall after SetDisplay). Up to 3 tries.
+	func startFirstPictureWatchdog() {
+		Task { [weak self] in
+			for attempt in 1...3 {
+				try? await Task.sleep(nanoseconds: 2_000_000_000)
+
+				guard let self, !self.state.disconnectRequested, !self.state.firstPictureReceived,
+					  let framebuffer = self.framebuffer else { return }
+
+				self.logger.logInfo("No picture \(attempt * 2) s after connecting, asking again")
+
+				self.enqueueClientToServerMessage(VNCProtocol.FramebufferUpdateRequest(incremental: false,
+																						xPosition: 0, yPosition: 0,
+																						width: framebuffer.size.width,
+																						height: framebuffer.size.height))
+
+				if self.state.isAppleDialect, let bitmap = self.state.appleCommandBitmap,
+				   VNCProtocol.AppleServerCapabilities.bitmap(bitmap, accepts: AppleMessageType.autoFrameUpdate) {
+					let message = Self.appleAutoUpdateMessage(width: framebuffer.size.width, height: framebuffer.size.height)
+					self.enqueueClientToServerMessage(VNCProtocol.AppleRawMessage(messageType: AppleMessageType.autoFrameUpdate,
+																				  data: message))
+					self.state.appleAutoUpdateActive = true
+					self.startAppleAutoUpdateRefresh()
+				}
+			}
+		}
+	}
 }
 
 /// One display of a Mac, placed in the combined desktop (pixels, top left origin).

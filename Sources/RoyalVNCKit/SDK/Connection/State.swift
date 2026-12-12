@@ -41,6 +41,8 @@ extension VNCConnection {
 		/// Apple's auto updates (message 9) are on: the Mac pushes changes without requests.
 		var appleAutoUpdateActive = false
 		var appleAutoUpdateRefreshRunning = false
+		/// A framebuffer update has arrived since connecting.
+		var firstPictureReceived = false
 		var appleClipboardRequestID: UInt32 = 0
 		/// The last text that came from the server, so it is not sent straight back.
 		var appleLastRemoteText: String?
