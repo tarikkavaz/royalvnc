@@ -135,6 +135,8 @@ enum AppleMessageType {
 	static let pasteboardRequest: UInt8 = 0x0b
 	static let pasteboardNotice: UInt8 = 0x14
 	static let autoPasteboard: UInt8 = 0x15
+	/// Precise scroll, gesture and magnify events.
+	static let inputEvent: UInt8 = 0x17
 	static let packedScrap: UInt8 = 0x1f
 	static let viewerInfo: UInt8 = 0x21
 

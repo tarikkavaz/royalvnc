@@ -456,6 +456,14 @@ extension VNCCAFramebufferView {
 	func handleScrollWheel(with event: NSEvent) {
 		guard let position = scaledContentRelativePosition(of: event) else { return }
 
+		// A Mac takes the whole scroll event, phases and momentum included.
+		if let connection, connection.canSendAppleScroll, let cgEvent = event.cgEvent {
+			connection.sendAppleScroll(.init(cgEvent: cgEvent,
+											 isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice,
+											 x: position.x, y: position.y))
+			return
+		}
+
 		let scrollDelta = CGPoint(x: event.scrollingDeltaX,
 								  y: event.scrollingDeltaY)
 
