@@ -89,9 +89,19 @@ private extension VNCConnection {
 
 		logger.logDebug("Received Framebuffer Update: \(framebufferUpdate)")
 
-		if !state.firstPictureReceived {
+		// Only pixels count as a picture: a Mac's first updates carry just status (display layout,
+		// curtain state) as pseudo rectangles.
+		if !state.firstPictureReceived, !framebufferUpdate.rectangles.isEmpty {
 			state.firstPictureReceived = true
 			firstPictureReceived?(self)
+
+			// A Mac sometimes answers the first requests and then ignores the next one (seen on an
+			// M2 mini: two pictures, often black, then nothing while the screen changed). Its auto
+			// updates (message 9) make it push changes itself, as after SetDisplay.
+			if !state.appleAutoUpdateActive {
+				try await sendAppleAutoUpdate()
+				startAppleAutoUpdateRefresh()
+			}
 		}
 
 		// A rekey in this update applies from the next record on, before our next request.

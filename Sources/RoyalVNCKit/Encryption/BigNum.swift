@@ -62,8 +62,17 @@ extension BigNum {
                        g: BigNum,
                        x: BigNum,
                        p: BigNum) -> Bool {
+        // Subspace: Montgomery on 64-bit limbs for odd moduli (every Diffie-Hellman prime),
+        // CryptoSwift otherwise.
+        if let result = MontgomeryModExp.power(base: [UInt8](g.bigInt.serialize()),
+                                               exponent: [UInt8](x.bigInt.serialize()),
+                                               modulus: [UInt8](p.bigInt.serialize())) {
+            y.bigInt = BigUInteger(Data(result))
+            return true
+        }
+
         y.bigInt = g.bigInt.power(x.bigInt, modulus: p.bigInt)
-        
+
         return true
     }
     

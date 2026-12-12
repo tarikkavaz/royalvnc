@@ -94,6 +94,13 @@ let package = Package(
         .executableTarget(
             name: "RoyalVNCKitCDemo",
             dependencies: [ "RoyalVNCKit" ]
+        ),
+
+        // Subspace: tests for the fork's own additions.
+        .testTarget(
+            name: "RoyalVNCKitTests",
+            dependencies: [ "RoyalVNCKit", .byName(name: "CryptoSwift") ],
+            swiftSettings: [ .swiftLanguageMode(swiftLanguageMode) ]
         )
     ]
 )

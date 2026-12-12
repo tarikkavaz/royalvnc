@@ -208,12 +208,17 @@ private extension VNCConnection {
 	}
 
 	func performARDAuthentication() async throws {
+		let start = Date()
+		let elapsed = { String(format: "%.3f s", Date().timeIntervalSince(start)) }
 		let auth = try await VNCProtocol.ARDAuthentication.receive(connection: connection)
+		logger.logDebug("ARD parameters received after \(elapsed())")
 
 		let credential = try await askDelegateForUsernamePasswordCredential(authenticationType: auth.authenticationType)
+		logger.logDebug("ARD credential ready after \(elapsed())")
 
 		state.appleWrapKey = try await auth.send(connection: connection,
 												 credential: credential)
+		logger.logDebug("ARD key agreement and response sent after \(elapsed())")
 	}
 
 	func performUltraVNCMSLogonIIAuthentication() async throws {
