@@ -456,8 +456,11 @@ extension VNCCAFramebufferView {
 	func handleScrollWheel(with event: NSEvent) {
 		guard let position = scaledContentRelativePosition(of: event) else { return }
 
-		// A Mac takes the whole scroll event, phases and momentum included.
-		if let connection, connection.canSendAppleScroll, let cgEvent = event.cgEvent {
+		// A Mac takes the whole scroll event, phases and momentum included. Only for precise
+		// devices (trackpad, Magic Mouse): the Mac ignores the record for a wheel mouse's clicks,
+		// which keep going as wheel buttons.
+		if event.hasPreciseScrollingDeltas, let connection, connection.canSendAppleScroll,
+		   let cgEvent = event.cgEvent {
 			connection.sendAppleScroll(.init(cgEvent: cgEvent,
 											 isDirectionInvertedFromDevice: event.isDirectionInvertedFromDevice,
 											 x: position.x, y: position.y))
