@@ -135,20 +135,21 @@ public extension VNCConnection {
 extension VNCConnection {
 	/// `17 00 u16 54` then version 1, subtype 11 (scroll wheel), the three coarse deltas (i16),
 	/// fixed-point deltas (i32), point deltas (i32), scroll phase, momentum phase, scroll count,
-	/// flags (u32) and the position (u16). Axis order is CGEvent's: 1 (vertical), 2, 3.
+	/// flags (u32) and the position (u16). Each triple is X, Y, Z: horizontal first, unlike
+	/// CGEvent's axis numbering (checked on a Mac: vertical first scrolls the wrong axis).
 	static func appleScrollMessage(_ event: VNCAppleScrollEvent) -> Data {
 		var data = Data([AppleMessageType.inputEvent, 0])
 		data.append(UInt16(54), bigEndian: true)
 		data.append(UInt16(1), bigEndian: true)
 		data.append(UInt16(11), bigEndian: true)
-		data.append(event.deltaY, bigEndian: true)
 		data.append(event.deltaX, bigEndian: true)
+		data.append(event.deltaY, bigEndian: true)
 		data.append(Int16(0), bigEndian: true)
-		data.append(event.fixedDeltaY, bigEndian: true)
 		data.append(event.fixedDeltaX, bigEndian: true)
+		data.append(event.fixedDeltaY, bigEndian: true)
 		data.append(Int32(0), bigEndian: true)
-		data.append(event.pointDeltaY, bigEndian: true)
 		data.append(event.pointDeltaX, bigEndian: true)
+		data.append(event.pointDeltaY, bigEndian: true)
 		data.append(Int32(0), bigEndian: true)
 		data.append(event.scrollPhase, bigEndian: true)
 		data.append(event.momentumPhase, bigEndian: true)
