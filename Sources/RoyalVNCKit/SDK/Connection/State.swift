@@ -66,6 +66,9 @@ extension VNCConnection {
 		/// SRTP master keys of the last media configuration: audio send, audio receive, video send,
 		/// video receive. Kept for decoding (phase 2).
 		var appleMediaKeys: [Data] = []
+		/// A virtual display to ask for once video runs (pixels, points), and whether it went out.
+		var appleVirtualDisplayRequest: (pixelWidth: Int, pixelHeight: Int, pointWidth: Int, pointHeight: Int)?
+		var appleVirtualDisplaySent = false
 #if canImport(Darwin)
 		var appleMediaChannels: [AppleMediaUDPChannel] = []
 #endif

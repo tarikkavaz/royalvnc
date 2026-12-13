@@ -60,6 +60,10 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// audio over UDP, VNCConnection+AppleMedia.swift). Experimental: the media is only counted for
 	/// now, so the picture stays empty. Set before `connect()`. Off by default.
 	public var isAppleHighPerformanceEnabled = false
+	/// Subspace: High Performance in Apple's low-bandwidth profile (screen offer mode 5): the Mac
+	/// encodes one picture at 333 kbps to 6 Mbps instead of 20 to 60 Mbps, for Wi-Fi or slower
+	/// paths that lose packets at the full rate.
+	public var isAppleLowBandwidthEnabled = false
 
 	// Subspace: counters for `statistics` (VNCConnection+Statistics.swift).
 	let statisticsLock = NSLock()
@@ -410,6 +414,20 @@ extension VNCConnection {
 		state.disconnectRequested = true
 		updateConnectionState(.disconnecting)
 
+		// A Mac showing a virtual display for this viewer needs its real display awake when the
+		// connection closes (see VNCConnection+AppleMedia.swift).
+		if error == nil, state.appleVirtualDisplaySent {
+			Task { [weak self] in
+				await self?.wakeAppleDisplayBeforeRelease()
+				self?.finishDisconnecting(error: nil)
+			}
+			return
+		}
+
+		finishDisconnecting(error: error)
+	}
+
+	private func finishDisconnecting(error: Error?) {
 		closeAppleMediaChannels()
 
 		connection.setStatusUpdateHandler(nil)

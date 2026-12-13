@@ -16,7 +16,7 @@ import VideoToolbox
 /// 1. A hole in the sequence numbers is NACKed at once and every 25 ms; the Mac retransmits.
 /// 2. A hole still open after 30 ms is lost: frame-loss feedback (AFB type 6) lets the Mac repair
 ///    from a long-term reference (LTR) the viewer has acknowledged, without a keyframe.
-/// 3. If nothing decodes within 150 ms of the loss, a keyframe request (FIR) follows, once a second.
+/// 3. If nothing decodes within 150 ms of the loss, a keyframe request (FIR) follows, at most every 300 ms.
 /// (The native viewer and rootshell-vnc wait 300 and 400 ms; against a Mac that ignored NACKs and
 /// never repaired, that froze the picture for about 0.8 s per loss.)
 ///
@@ -36,7 +36,9 @@ final class AppleMediaVideoReceiver: @unchecked Sendable {
 	/// rootshell-vnc waits 400 ms for an LTR repair; it never came in testing and the wait froze
 	/// the picture.
 	private static let firAfterLoss = 150 * millisecond
-	private static let firInterval = 1_000 * millisecond
+	/// Between keyframe requests. A second loss soon after a keyframe, or a lost keyframe, waited
+	/// out a whole second at 1,000 ms; a keyframe takes well under 300 ms on a LAN.
+	private static let firInterval = 300 * millisecond
 	private static let maximumHeld = 4_096
 	/// RTP clock of Apple's screen video.
 	private static let clockRate = 24_000.0
@@ -132,10 +134,12 @@ final class AppleMediaVideoReceiver: @unchecked Sendable {
 	}
 
 	/// `keys`: the four keys of the media configuration (audio send, audio receive, video send,
-	/// video receive). `localSSRC`: the viewer's video SSRC from its offer.
-	init(keys: [Data], localSSRC: UInt32, logger: VNCLogger, frameHandler: @escaping (CVPixelBuffer) -> Void) {
+	/// video receive). `localSSRC`: the viewer's video SSRC from its offer. `lowBandwidth`: the
+	/// offer asked for the low-bandwidth profile.
+	init(keys: [Data], localSSRC: UInt32, lowBandwidth: Bool, logger: VNCLogger, frameHandler: @escaping (CVPixelBuffer) -> Void) {
 		self.logger = logger
 		self.frameHandler = frameHandler
+		self.rateCap = RateCap(lowBandwidth: lowBandwidth)
 		self.keys = keys
 		self.localSSRC = localSSRC
 		self.contexts = [3, 2].compactMap { index in
@@ -677,7 +681,7 @@ final class AppleMediaVideoReceiver: @unchecked Sendable {
 		if send(packet) { stats.ltrAcks += 1 }
 	}
 
-	/// RTCP FIR (RFC 5104): `84 ce 0004 | sender | 0 | media | seq 000000`, at most once a second.
+	/// RTCP FIR (RFC 5104): `84 ce 0004 | sender | 0 | media | seq 000000`, at most every 300 ms.
 	private func requestKeyframe(now: UInt64) {
 		guard now &- lastKeyframeRequest >= Self.firInterval, remoteSSRC != 0 else { return }
 
@@ -864,13 +868,20 @@ final class AppleMediaVideoReceiver: @unchecked Sendable {
 // MARK: - Estimators
 
 /// Loss-driven capacity limit after rootshell-vnc's AppleMediaRateController: back off on
-/// confirmed loss (once per 250 ms, then 5 s without growth), grow 10% a second while the stream
-/// uses at least 80% of it. Bits per second.
+/// congestion (at most every 250 ms), grow 15% a second after 2 s without one. Bits per second.
 struct RateCap {
-	static let minimum: Double = 6_000_000
-	static let maximum: Double = 60_000_000
+	/// The encoder's range: 20 to 60 Mbps in the full profile (it never goes below 20, whatever
+	/// the cap says), 333 kbps to 6 Mbps in the low-bandwidth one (per rootshell-vnc).
+	let minimum: Double
+	let maximum: Double
 
-	private(set) var capacity: Double = 20_000_000
+	private(set) var capacity: Double
+
+	init(lowBandwidth: Bool = false) {
+		minimum = lowBandwidth ? 333_000 : 6_000_000
+		maximum = lowBandwidth ? 6_000_000 : 60_000_000
+		capacity = lowBandwidth ? 6_000_000 : 20_000_000
+	}
 	private var lastBackoff: Double = -.infinity
 	private var lastRamp: Double = 0
 	private var windowStart: Double?
@@ -885,16 +896,23 @@ struct RateCap {
 		windowReceived += received
 	}
 
+	/// Only congestion backs off: a burst of more than 10 packets, or 2% of the window lost. Wi-Fi
+	/// drops the odd packet at any rate, and backing off for those only blurred the picture (the
+	/// low-bandwidth stream sank to 1.7 Mbps over single lost packets).
 	mutating func addLoss(_ count: Int, now: Double) {
 		windowLost += count
 
-		guard now - lastBackoff >= 0.25 else { return }
-
 		let fraction = Double(windowLost) / Double(max(1, windowLost + windowReceived))
-		capacity = max(Self.minimum, capacity * max(0.5, 0.75 - (count > 1 ? min(0.25, fraction) : 0)))
+
+		guard count > 10 || (windowLost + windowReceived >= 100 && fraction >= 0.02),
+			  now - lastBackoff >= 0.25 else { return }
+
+		capacity = max(minimum, capacity * max(0.5, 0.75 - min(0.25, fraction)))
 		lastBackoff = now
 	}
 
+	/// 15% a second back up after 2 s without a back-off, whether or not the stream uses the cap:
+	/// a still screen sends little, and waiting for it to fill the cap kept motion soft after it.
 	mutating func update(now: Double) {
 		guard let start = windowStart, now - start >= 0.5 else { return }
 
@@ -904,9 +922,9 @@ struct RateCap {
 		windowReceived = 0
 		windowLost = 0
 
-		guard now - lastBackoff >= 5, now - lastRamp >= 1, throughput >= 0.8 * capacity else { return }
+		guard now - lastBackoff >= 2, now - lastRamp >= 1 else { return }
 
-		capacity = min(Self.maximum, max(capacity * 1.10, min(capacity * 1.10, throughput * 1.10)))
+		capacity = min(maximum, capacity * 1.15)
 		lastRamp = now
 	}
 }
