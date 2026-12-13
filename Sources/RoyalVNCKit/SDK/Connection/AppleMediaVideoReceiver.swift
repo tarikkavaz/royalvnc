@@ -14,9 +14,11 @@ import VideoToolbox
 ///
 /// Loss handling, as the native viewer does it:
 /// 1. A hole in the sequence numbers is NACKed at once and every 25 ms; the Mac retransmits.
-/// 2. A hole still open after 300 ms is lost: frame-loss feedback (AFB type 6) lets the Mac repair
+/// 2. A hole still open after 30 ms is lost: frame-loss feedback (AFB type 6) lets the Mac repair
 ///    from a long-term reference (LTR) the viewer has acknowledged, without a keyframe.
-/// 3. If nothing decodes within 400 ms of the loss, a keyframe request (FIR) follows, once a second.
+/// 3. If nothing decodes within 150 ms of the loss, a keyframe request (FIR) follows, once a second.
+/// (The native viewer and rootshell-vnc wait 300 and 400 ms; against a Mac that ignored NACKs and
+/// never repaired, that froze the picture for about 0.8 s per loss.)
 ///
 /// RCTL (rate-control feedback) goes out every 50 ms: without it the Mac encodes at a constant
 /// maximum bitrate (per rootshell-vnc).
@@ -26,10 +28,14 @@ final class AppleMediaVideoReceiver: @unchecked Sendable {
 	static let payloadType: UInt8 = 100
 
 	private static let millisecond: UInt64 = 1_000_000
-	private static let lossDeadline = 300 * millisecond
+	/// The Mac never answers a NACK (no hole was ever filled in testing), so waiting for one only
+	/// holds back every later packet: give a hole just long enough for genuine reordering.
+	private static let lossDeadline = 30 * millisecond
 	private static let nackInterval = 25 * millisecond
 	private static let rctlInterval = 50 * millisecond
-	private static let firAfterLoss = 400 * millisecond
+	/// rootshell-vnc waits 400 ms for an LTR repair; it never came in testing and the wait froze
+	/// the picture.
+	private static let firAfterLoss = 150 * millisecond
 	private static let firInterval = 1_000 * millisecond
 	private static let maximumHeld = 4_096
 	/// RTP clock of Apple's screen video.
@@ -122,6 +128,7 @@ final class AppleMediaVideoReceiver: @unchecked Sendable {
 	private struct Statistics {
 		var packets = 0, authenticationFailures = 0, lost = 0, recovered = 0, frames = 0, dropped = 0
 		var keyframes = 0, nacks = 0, frameLossReports = 0, keyframeRequests = 0, ltrAcks = 0, rctl = 0
+		var repairsWithoutKeyframe = 0
 	}
 
 	/// `keys`: the four keys of the media configuration (audio send, audio receive, video send,
@@ -554,6 +561,7 @@ final class AppleMediaVideoReceiver: @unchecked Sendable {
 
 		if let damage, newest > damage.submitted {
 			self.damage = nil // a frame submitted after the damage decoded: repaired
+			if lastKeyframeRequest < damage.since { stats.repairsWithoutKeyframe += 1 }
 		}
 
 		if needsKeyframe, session != nil {
@@ -836,7 +844,8 @@ final class AppleMediaVideoReceiver: @unchecked Sendable {
 		logger.logInfo("Apple High Performance video: \(s.packets) packets, \(s.frames) frames, "
 					   + "\(String(format: "%.1f", Double(decoded) / seconds)) decoded per s, \(s.keyframes) keyframes, "
 					   + "\(s.dropped) dropped, \(s.lost) lost, \(s.recovered) holes filled, \(s.nacks) NACKs, "
-					   + "\(s.frameLossReports) loss reports, \(s.keyframeRequests) FIRs, \(s.ltrAcks) LTR acks, "
+					   + "\(s.frameLossReports) loss reports, \(s.repairsWithoutKeyframe) repaired without FIR, "
+					   + "\(s.keyframeRequests) FIRs, \(s.ltrAcks) LTR acks, "
 					   + "\(s.rctl) RCTL, bandwidth \(bandwidth.wireValue) kbps, cap \(Int(rateCap.capacity / 1000)) kbps, delay rise \(String(format: "%.1f", owrd.value * 1000)) ms, "
 					   + "\(s.authenticationFailures) SRTP failures, "
 					   + "\(errors) decode errors\(errors > 0 ? " (last \(lastError))" : "") in \(String(format: "%.1f", seconds)) s")
