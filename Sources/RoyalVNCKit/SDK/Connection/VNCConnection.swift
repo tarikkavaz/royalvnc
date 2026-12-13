@@ -56,6 +56,11 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// Set before `connect()`. On by default.
 	public var isAppleAdaptiveDCTEnabled = true
 
+	/// With Apple extensions and encryption on, negotiate Apple's High Performance mode (HEVC and
+	/// audio over UDP, VNCConnection+AppleMedia.swift). Experimental: the media is only counted for
+	/// now, so the picture stays empty. Set before `connect()`. Off by default.
+	public var isAppleHighPerformanceEnabled = false
+
 	// Subspace: counters for `statistics` (VNCConnection+Statistics.swift).
 	let statisticsLock = NSLock()
 	var statisticsPictureUpdates: UInt64 = 0
@@ -192,6 +197,13 @@ public final class VNCConnection: NSObjectOrAnyObject {
 			encs[skipped.encodingType] = skipped
 		}
 
+		// High Performance media rectangles (1109 replaces its skipped entry).
+		for encoding in [AppleMediaEncoding.avcMedia, AppleMediaEncoding.mediaStatus, AppleMediaEncoding.mediaReady] {
+			encs[VNCEncodingType(encoding)] = VNCProtocol.AppleMediaRectEncoding(encodingType: VNCEncodingType(encoding)) { [weak self] encoding, payload in
+				self?.state.applePendingMediaRects.append((encoding, payload))
+			}
+		}
+
 		// Sanity Check
 		do {
 			let encodingTypes = encs.values.map({ $0.encodingType })
@@ -206,6 +218,10 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	}()
 
 	func orderedEncodingTypes() throws -> [VNCEncodingType] {
+		if state.appleHighPerformance {
+			return appleHighPerformanceEncodingTypes()
+		}
+
 		if state.isAppleDialect {
 			// What Apple's own viewer lists in Standard mode, limited to what we decode: Zlib for the
 			// picture, plus Apple's metadata pseudo-encodings. A Mac sends DisplayInfo2 (the curtain
@@ -393,6 +409,8 @@ extension VNCConnection {
 
 		state.disconnectRequested = true
 		updateConnectionState(.disconnecting)
+
+		closeAppleMediaChannels()
 
 		connection.setStatusUpdateHandler(nil)
 		connection.cancel()

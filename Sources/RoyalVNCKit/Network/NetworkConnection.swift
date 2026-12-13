@@ -47,6 +47,13 @@ protocol NetworkConnection: NetworkConnectionReading, NetworkConnectionWriting {
 
     func cancel()
     func start(queue: DispatchQueue)
+
+    /// Subspace: the numeric address of the connected peer, for Apple's media sockets.
+    var remoteAddress: String? { get }
+}
+
+extension NetworkConnection {
+    var remoteAddress: String? { nil }
 }
 
 protocol NetworkConnectionReading {

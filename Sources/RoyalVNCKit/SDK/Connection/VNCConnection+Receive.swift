@@ -126,6 +126,9 @@ private extension VNCConnection {
 		// A rekey in this update applies from the next record on, before our next request.
 		try applyPendingAppleRekey()
 
+		// High Performance negotiation (1010 media messages, 1109/1110 status).
+		try await handlePendingAppleMediaRects()
+
 		// After SetDisplay the Mac may start the new display with its own pixel format; send ours
 		// again before the full request (16-bit inside the record layer came out black otherwise).
 		if state.appleResendPixelFormat {

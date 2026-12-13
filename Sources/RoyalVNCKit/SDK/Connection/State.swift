@@ -4,6 +4,10 @@ import FoundationEssentials
 import Foundation
 #endif
 
+#if canImport(CoreVideo)
+import CoreVideo
+#endif
+
 extension VNCConnection {
     final class State {
 		var disconnectRequested = false
@@ -51,6 +55,26 @@ extension VNCConnection {
 		var appleWantsRecordLayer = false
 		/// A rekey body (encoding 1103) read mid-update; applied when that update ends.
 		var applePendingRekeyBody: Data?
+
+		// Apple High Performance (see VNCConnection+AppleMedia.swift)
+		/// Negotiating High Performance this session: asked for, and the record layer will run.
+		var appleHighPerformance = false
+		/// Media rectangles (encoding, payload) read mid-update; handled when that update ends.
+		var applePendingMediaRects: [(encoding: Int32, payload: Data)] = []
+		/// A media configuration (0x1c) went out and the Mac's message 2 has not answered it yet.
+		var appleMediaAwaitingAnswer = false
+		/// SRTP master keys of the last media configuration: audio send, audio receive, video send,
+		/// video receive. Kept for decoding (phase 2).
+		var appleMediaKeys: [Data] = []
+#if canImport(Darwin)
+		var appleMediaChannels: [AppleMediaUDPChannel] = []
+#endif
+#if canImport(VideoToolbox) && canImport(CommonCrypto)
+		/// The video receiver of the current media configuration, read from the UDP queues.
+		let appleVideoReceiver = LockedValue<AppleMediaVideoReceiver?>(nil)
+		/// Set by the framebuffer view, which shows the decoded frames.
+		let appleVideoFrameHandler = LockedValue<((CVPixelBuffer) -> Void)?>(nil)
+#endif
 	}
 }
 

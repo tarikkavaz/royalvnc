@@ -10,6 +10,8 @@ import Carbon
 import QuartzCore
 import IOSurface
 import Metal
+import AVFoundation
+import CoreMedia
 
 @objc(VNCCAFramebufferView)
 public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
@@ -121,6 +123,10 @@ public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
     private var currentIOSurface: IOSurface?
     private var currentIOSurfaceSize: CGSize = .zero
 
+    /// Subspace: Apple High Performance video (decoded HEVC frames), over the framebuffer picture.
+    private var videoLayer: AVSampleBufferDisplayLayer?
+    private let videoQueue = DispatchQueue(label: "com.royalvnc.framebufferview.video", qos: .userInteractive)
+
     @objc
 	public init(frame frameRect: CGRect,
 				framebuffer: VNCFramebuffer,
@@ -186,8 +192,77 @@ public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
             configureFallbackLayer(layer)
         }
 
+        if connection.isAppleHighPerformanceActive {
+            let videoLayer = AVSampleBufferDisplayLayer()
+            videoLayer.videoGravity = .resizeAspect
+            videoLayer.backgroundColor = .clear
+            layer.addSublayer(videoLayer)
+            self.videoLayer = videoLayer
+
+            // Weak: a replacement view registers its own handler, so this one is not cleared.
+            connection.setAppleVideoFrameHandler { [weak self] pixelBuffer in
+                self?.enqueueVideoFrame(pixelBuffer)
+            }
+        }
+
 		frameSizeDidChange(frameRect.size)
 	}
+
+    /// Shows one decoded frame at once (no timing: the picture is live).
+    private func enqueueVideoFrame(_ pixelBuffer: CVPixelBuffer) {
+        guard let videoLayer else { return }
+
+        videoQueue.async {
+            var formatDescription: CMVideoFormatDescription?
+            guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault,
+                                                               imageBuffer: pixelBuffer,
+                                                               formatDescriptionOut: &formatDescription) == noErr,
+                  let formatDescription else { return }
+
+            var timing = CMSampleTimingInfo(duration: .invalid,
+                                            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+                                            decodeTimeStamp: .invalid)
+            var sampleBuffer: CMSampleBuffer?
+            guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault,
+                                                           imageBuffer: pixelBuffer,
+                                                           formatDescription: formatDescription,
+                                                           sampleTiming: &timing,
+                                                           sampleBufferOut: &sampleBuffer) == noErr,
+                  let sampleBuffer else { return }
+
+            if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true),
+               CFArrayGetCount(attachments) > 0 {
+                let dictionary = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+                CFDictionarySetValue(dictionary,
+                                     Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                     Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+            }
+
+            if #available(macOS 14.0, *) {
+                let renderer = videoLayer.sampleBufferRenderer
+                if renderer.status == .failed { renderer.flush() }
+                renderer.enqueue(sampleBuffer)
+            } else {
+                if videoLayer.status == .failed { videoLayer.flush() }
+                videoLayer.enqueue(sampleBuffer)
+            }
+        }
+    }
+
+    private func updateVideoLayerLayout() {
+        guard let videoLayer else { return }
+
+        let targetFrame = settings.isScalingEnabled
+            ? contentRect
+            : CGRect(origin: CGPoint(x: (bounds.size.width - framebufferSize.width) / 2.0,
+                                     y: (bounds.size.height - framebufferSize.height) / 2.0),
+                     size: framebufferSize)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        videoLayer.frame = targetFrame
+        CATransaction.commit()
+    }
 
 	@available(*, unavailable)
 	required init?(coder: NSCoder) {
@@ -812,6 +887,8 @@ private extension VNCCAFramebufferView {
         } else {
             updateFallbackLayerLayout()
         }
+
+        updateVideoLayerLayout()
     }
     
     func updateMetalLayerLayout() {

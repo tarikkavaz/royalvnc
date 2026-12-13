@@ -69,6 +69,26 @@ extension NWConnection: NetworkConnection {
     var isReady: Bool {
         state == .ready
     }
+
+    /// The address actually connected to, with the scope of an IPv6 link-local one.
+    var remoteAddress: String? {
+        guard case .hostPort(let host, _) = currentPath?.remoteEndpoint else { return nil }
+
+        switch host {
+        case .ipv4(let address):
+            return "\(address)"
+        case .ipv6(let address):
+            let text = "\(address)"
+            if let interface = address.interface, !text.contains("%") {
+                return "\(text)%\(interface.name)"
+            }
+            return text
+        case .name(let name, _):
+            return name
+        @unknown default:
+            return nil
+        }
+    }
 }
 
 extension NWConnection: NetworkConnectionReading {

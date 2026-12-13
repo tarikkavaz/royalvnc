@@ -75,11 +75,18 @@ public extension VNCConnection {
 extension VNCConnection {
 	/// Message 9: `09 00 0001 i32 interval_ms u16 x u16 y u16 width u16 height` (per rootshell-vnc).
 	/// Interval 0 means as fast as changes come. Covers the whole current framebuffer.
-	static func appleAutoUpdateMessage(width: UInt16, height: UInt16) -> Data {
-		var data = Data([AppleMessageType.autoFrameUpdate, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])
+	static func appleAutoUpdateMessage(width: UInt16, height: UInt16, intervalMilliseconds: Int32 = 0) -> Data {
+		var data = Data([AppleMessageType.autoFrameUpdate, 0, 0, 1])
+		data.append(intervalMilliseconds, bigEndian: true)
+		data.append(Data(count: 4))
 		data.append(width, bigEndian: true)
 		data.append(height, bigEndian: true)
 		return data
+	}
+
+	/// High Performance caps auto updates at about 60 fps, as Apple's viewer does (per rootshell-vnc).
+	var appleAutoUpdateInterval: Int32 {
+		state.appleHighPerformance ? AppleMediaEncoding.autoUpdateIntervalMilliseconds : 0
 	}
 
 	/// Turns auto updates on, or points them at a new framebuffer size. From the receive loop.
@@ -88,7 +95,8 @@ extension VNCConnection {
 			  VNCProtocol.AppleServerCapabilities.bitmap(bitmap, accepts: AppleMessageType.autoFrameUpdate) else { return }
 
 		try await connection.write(data: Self.appleAutoUpdateMessage(width: framebuffer.size.width,
-																	  height: framebuffer.size.height))
+																	  height: framebuffer.size.height,
+																	  intervalMilliseconds: appleAutoUpdateInterval))
 		state.appleAutoUpdateActive = true
 		logger.logDebug("Apple auto updates on for \(framebuffer.size.width)x\(framebuffer.size.height)")
 	}
@@ -104,7 +112,8 @@ extension VNCConnection {
 
 				guard let self, !self.state.disconnectRequested, let framebuffer = self.framebuffer else { return }
 
-				let message = Self.appleAutoUpdateMessage(width: framebuffer.size.width, height: framebuffer.size.height)
+				let message = Self.appleAutoUpdateMessage(width: framebuffer.size.width, height: framebuffer.size.height,
+														  intervalMilliseconds: self.appleAutoUpdateInterval)
 				self.enqueueClientToServerMessage(VNCProtocol.AppleRawMessage(messageType: AppleMessageType.autoFrameUpdate,
 																			  data: message))
 			}
@@ -133,7 +142,8 @@ extension VNCConnection {
 
 				if self.state.isAppleDialect, let bitmap = self.state.appleCommandBitmap,
 				   VNCProtocol.AppleServerCapabilities.bitmap(bitmap, accepts: AppleMessageType.autoFrameUpdate) {
-					let message = Self.appleAutoUpdateMessage(width: framebuffer.size.width, height: framebuffer.size.height)
+					let message = Self.appleAutoUpdateMessage(width: framebuffer.size.width, height: framebuffer.size.height,
+															  intervalMilliseconds: self.appleAutoUpdateInterval)
 					self.enqueueClientToServerMessage(VNCProtocol.AppleRawMessage(messageType: AppleMessageType.autoFrameUpdate,
 																				  data: message))
 					self.state.appleAutoUpdateActive = true
@@ -211,6 +221,20 @@ extension VNCConnection {
 			try await selectAppleConsoleSession()
 		}
 
+		state.appleWantsRecordLayer = state.appleWrapKey != nil
+			&& capabilities.accepts(AppleMessageType.setEncryption)
+			&& isAppleEncryptionEnabled
+
+		// High Performance needs the record layer: its media keys travel inside it. Viewer info and
+		// SetMode then go out with SetEncryption, after SetEncodings (VNCConnection+AppleMedia.swift).
+		state.appleHighPerformance = isAppleHighPerformanceEnabled && state.appleWantsRecordLayer
+
+		if isAppleHighPerformanceEnabled, !state.appleHighPerformance {
+			logger.logInfo("Apple High Performance needs the Diffie-Hellman sign-in and encryption; using Standard")
+		}
+
+		guard !state.appleHighPerformance else { return }
+
 		// Without viewer info the server never sends pasteboard notices.
 		if capabilities.accepts(AppleMessageType.viewerInfo) {
 			try await connection.write(data: Self.appleViewerInfo(acceptedServerMessages: [
@@ -236,10 +260,6 @@ extension VNCConnection {
 			// Ask for a notice (0x14) whenever the Mac's pasteboard changes.
 			try await connection.write(data: Data([AppleMessageType.autoPasteboard, 0, 0, 1, 0, 0, 0, 0]))
 		}
-
-		state.appleWantsRecordLayer = state.appleWrapKey != nil
-			&& capabilities.accepts(AppleMessageType.setEncryption)
-			&& isAppleEncryptionEnabled
 	}
 
 #if canImport(CommonCrypto) && canImport(CryptoKit)
@@ -250,7 +270,12 @@ extension VNCConnection {
 	func startAppleRecordLayerIfWanted(framebufferWidth: UInt16, framebufferHeight: UInt16) async throws {
 		guard state.appleWantsRecordLayer, let wrapKey = state.appleWrapKey else { return }
 
-		try await connection.write(data: Data([AppleMessageType.setEncryption, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1]))
+		if state.appleHighPerformance {
+			try await sendAppleMediaStreamRequest()
+		} else {
+			try await connection.write(data: Data([AppleMessageType.setEncryption, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1]))
+		}
+
 		try await VNCProtocol.FramebufferUpdateRequest(incremental: false,
 													   xPosition: 0, yPosition: 0,
 													   width: framebufferWidth, height: framebufferHeight).send(connection: connection)
@@ -268,22 +293,41 @@ extension VNCConnection {
 					try await connection.readPadding()
 					let count = try await connection.readUInt16()
 
-					guard count == 1 else {
+					// Standard mode gets the key alone. High Performance may put status rectangles
+					// around it; they are stepped over and logged.
+					guard count == 1 || (state.appleHighPerformance && count > 0 && count < 64) else {
 						throw VNCError.protocol(.invalidData)
 					}
 
-					_ = try await connection.readBuffered(length: 8) // x, y, width, height
-					let encoding = try await connection.readInt32()
+					var keys: AppleRecordKeys?
 
-					guard encoding == AppleMessageType.rekeyEncoding else {
-						throw VNCError.protocol(.unsupportedEncoding(encodingType: .init(encoding)))
+					for _ in 0..<count {
+						_ = try await connection.readBuffered(length: 8) // x, y, width, height
+						let encoding = try await connection.readInt32()
+
+						guard encoding == AppleMessageType.rekeyEncoding else {
+							guard state.appleHighPerformance else {
+								throw VNCError.protocol(.unsupportedEncoding(encodingType: .init(encoding)))
+							}
+
+							try await stepOverAppleSetupRect(encoding: encoding)
+							continue
+						}
+
+						let body = try await connection.readBuffered(length: AppleRecordKeys.rekeyBodyLength)
+
+						if state.appleHighPerformance {
+							logger.logDebug("Apple High Performance: 1103 offer \(Self.hex(body))")
+						}
+
+						guard let unwrapped = AppleRecordKeys(rekeyBody: body, wrapKey: wrapKey) else {
+							throw VNCError.protocol(.invalidData)
+						}
+
+						keys = unwrapped
 					}
 
-					let body = try await connection.readBuffered(length: AppleRecordKeys.rekeyBodyLength)
-
-					guard let keys = AppleRecordKeys(rekeyBody: body, wrapKey: wrapKey) else {
-						throw VNCError.protocol(.invalidData)
-					}
+					guard let keys else { continue }
 
 					// SetEncryption command 2, in clear: the Mac decrypts everything after it.
 					try await connection.write(data: Data([AppleMessageType.setEncryption, 0, 0, 2, 0, 1, 0, 0]))
@@ -301,6 +345,36 @@ extension VNCConnection {
 		}
 	}
 #endif
+
+	/// A rectangle that arrives before the record layer in High Performance mode, when the regular
+	/// encodings table (it needs a framebuffer) is not in use yet. Media rectangles are kept.
+	private func stepOverAppleSetupRect(encoding: Int32) async throws {
+		switch encoding {
+			case AppleMediaEncoding.avcMedia, AppleMediaEncoding.mediaStatus, AppleMediaEncoding.mediaReady,
+				 1105, 1107:
+				let length = Int(try await connection.readUInt16())
+				let payload = length > 0 ? try await connection.readBuffered(length: length) : Data()
+
+				if [AppleMediaEncoding.avcMedia, AppleMediaEncoding.mediaStatus, AppleMediaEncoding.mediaReady].contains(encoding) {
+					state.applePendingMediaRects.append((encoding, payload))
+				}
+			case 1101:
+				try await connection.readPadding(length: 8)
+				let count = Int(try await connection.readUInt16())
+				if count > 0 { try await connection.readPadding(length: count * 0x1c) }
+			case 1100, AppleMediaEncoding.mediaStreamAnswer, -223: // -223 DesktopSize
+				break
+			case AppleMediaEncoding.encryptionInfo:
+				let body = try await connection.readBuffered(length: 8)
+				logger.logDebug("Apple High Performance: encryption info \(Self.hex(body))")
+			case -300:
+				try await connection.readPadding(length: 24)
+			default:
+				throw VNCError.protocol(.unsupportedEncoding(encodingType: .init(encoding)))
+		}
+
+		logger.logDebug("Apple High Performance: rectangle \(encoding) before the key")
+	}
 
 	/// ViewerInfo: who we are, and which server messages we can parse (any other one the server
 	/// sent would end the session, so only those are listed).
@@ -689,6 +763,7 @@ extension VNCProtocol {
 			case displayInfo          // 1101: 8 bytes, u16 count, 0x1c per screen
 			case lengthPrefixed16     // 1107 vendor keysyms, 1109 keyboard source
 			case fixed(Int)           // -300 ServerDisplayInfo: 24 bytes per display
+			case length32At4          // 1104 CursorImageAlpha: 8 bytes, u32 length at 4, then data
 		}
 
 		let encodingType: VNCEncodingType
@@ -710,6 +785,14 @@ extension VNCProtocol {
 					if length > 0 { try await connection.readPadding(length: length) }
 				case .fixed(let length):
 					try await connection.readPadding(length: length)
+				case .length32At4:
+					try await connection.readPadding(length: 4)
+					let length = Int(try await connection.readUInt32())
+					if length > 0 { try await connection.readPadding(length: length) }
+			}
+
+			if encodingType.rawValue < 0 || encodingType.rawValue == AppleMediaEncoding.cursorImageAlpha {
+				logger.logDebug("Apple rectangle \(encodingType.rawValue) stepped over")
 			}
 		}
 	}
@@ -721,7 +804,12 @@ extension VNCProtocol {
 		.init(encodingType: VNCEncodingType(Int32(1109)), framing: .lengthPrefixed16),
 		// u32 display ID, i32 x, i32 y, u32 width, u32 height, u32 flags (per rootshell-vnc).
 		// DisplayInfo2 carries the same layout, so this one is only stepped over.
-		.init(encodingType: VNCEncodingType(Int32(-300)), framing: .fixed(24))
+		.init(encodingType: VNCEncodingType(Int32(-300)), framing: .fixed(24)),
+		// High Performance (VNCConnection+AppleMedia.swift). Framing per rootshell-vnc's clear-text
+		// parser; its record parser reads -267 as empty, so the log notes each one that arrives.
+		.init(encodingType: VNCEncodingType(AppleMediaEncoding.encryptionInfo), framing: .fixed(8)),
+		.init(encodingType: VNCEncodingType(AppleMediaEncoding.mediaStreamAnswer), framing: .none),
+		.init(encodingType: VNCEncodingType(AppleMediaEncoding.cursorImageAlpha), framing: .length32At4)
 	]
 }
 

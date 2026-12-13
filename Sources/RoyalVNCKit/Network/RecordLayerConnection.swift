@@ -67,6 +67,7 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 
 	func cancel() { inner.cancel() }
 	func start(queue: DispatchQueue) { inner.start(queue: queue) }
+	var remoteAddress: String? { inner.remoteAddress }
 
 	/// Switches both directions to records. Call between messages, with no read or write in flight.
 	/// Returns false where the platform has no AES (the session then stays unencrypted).

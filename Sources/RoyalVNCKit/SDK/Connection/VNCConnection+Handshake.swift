@@ -344,6 +344,10 @@ private extension VNCConnection {
 			if connection.isAppleRecordLayerEnabled {
 				try await sendSetPixelFormat(clientPixelFormat)
 				logger.logDebug("Sent the pixel format again inside the record layer")
+
+				if state.appleHighPerformance {
+					try await sendAppleMediaPostAccept()
+				}
 			}
 #endif
 		} catch {
@@ -367,6 +371,9 @@ private extension VNCConnection {
 		clientToServerMessageQueue.clear()
 
 		notifyDelegateAboutFramebufferCreation(newFramebuffer)
+
+		// High Performance status that came with the key.
+		try await handlePendingAppleMediaRects()
 	}
 
 	func sendSetPixelFormat(_ pixelFormat: VNCProtocol.PixelFormat) async throws {
