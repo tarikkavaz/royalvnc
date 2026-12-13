@@ -382,108 +382,6 @@ extension VNCConnection {
 	}
 }
 
-// MARK: - Virtual display
-// Apple's viewer always asks for a virtual display in High Performance mode (client message 29,
-// per rootshell-vnc's AppleDisplayConfiguration). screensharingd mutes the Mac's own speakers only
-// for such a session (`InitializeUDPVideoStream` calls its AudioMuteController when the session's
-// virtual display count is above 0), and the Mac's real screen goes dark while it lasts.
-public extension VNCConnection {
-	/// Asks the Mac for a virtual display of this size once High Performance video runs. Pixels
-	/// over points sets the scale (twice the points is HiDPI). Set before connecting.
-	func setAppleVirtualDisplay(pixelWidth: Int, pixelHeight: Int, pointWidth: Int, pointHeight: Int) {
-		state.appleVirtualDisplayRequest = (pixelWidth, pixelHeight, pointWidth, pointHeight)
-	}
-}
-
-extension VNCConnection {
-	static let appleDisplayConfigurationMessage: UInt8 = 29
-
-	/// `1d 00 u16 length-4 | u16 version 1 | 0 | display count | u32 0`, then per display: u16 record
-	/// size, 120-byte name, u32 flags (1: follows later requests), u32 attributes, f32 width and
-	/// height in mm, u32 maximum pixel width and height, u16 origin x and y, u32 id, u16 mode count,
-	/// then per mode: u32 pixel width and height, u32 point width and height, f64 refresh, u32 flags.
-	static func appleDisplayConfiguration(pixelWidth: Int, pixelHeight: Int, pointWidth: Int, pointHeight: Int) -> Data {
-		let recordSize = 156 + 28
-		var message = Data([appleDisplayConfigurationMessage, 0])
-		message.append(UInt16(12 + recordSize - 4), bigEndian: true)
-		message.append(UInt16(1), bigEndian: true)
-		message.append(contentsOf: [0, 1])
-		message.append(UInt32(0), bigEndian: true)
-
-		// 110 points per inch gives the display a plausible physical size.
-		let millimetersPerPoint = Float(25.4 / 110)
-		var name = Data("Subspace".utf8)
-		name.append(Data(count: 120 - name.count))
-
-		message.append(UInt16(recordSize), bigEndian: true)
-		message.append(name)
-		message.append(UInt32(1), bigEndian: true)
-		message.append(UInt32(0), bigEndian: true)
-		message.append((Float(pointWidth) * millimetersPerPoint).bitPattern, bigEndian: true)
-		message.append((Float(pointHeight) * millimetersPerPoint).bitPattern, bigEndian: true)
-		message.append(UInt32(8_192), bigEndian: true)
-		message.append(UInt32(8_192), bigEndian: true)
-		message.append(UInt16(0), bigEndian: true)
-		message.append(UInt16(0), bigEndian: true)
-		message.append(UInt32(7), bigEndian: true)
-		message.append(UInt16(1), bigEndian: true)
-
-		message.append(UInt32(pixelWidth), bigEndian: true)
-		message.append(UInt32(pixelHeight), bigEndian: true)
-		message.append(UInt32(pointWidth), bigEndian: true)
-		message.append(UInt32(pointHeight), bigEndian: true)
-		let refresh = Double(60).bitPattern
-		message.append(UInt32(refresh >> 32), bigEndian: true)
-		message.append(UInt32(refresh & 0xffff_ffff), bigEndian: true)
-		message.append(UInt32(0), bigEndian: true)
-
-		return message
-	}
-
-	/// After the first video frame, as rootshell-vnc does (350 ms later, so the stream settles).
-	func sendAppleVirtualDisplayIfRequested() {
-		guard let request = state.appleVirtualDisplayRequest, !state.appleVirtualDisplaySent else { return }
-
-		guard let bitmap = state.appleCommandBitmap,
-			  VNCProtocol.AppleServerCapabilities.bitmap(bitmap, accepts: Self.appleDisplayConfigurationMessage) else {
-			logger.logWarning("Apple High Performance: the Mac does not take display configurations; no virtual display")
-			return
-		}
-
-		state.appleVirtualDisplaySent = true
-
-		Task { [weak self] in
-			try? await Task.sleep(nanoseconds: 350_000_000)
-			guard let self, !self.state.disconnectRequested else { return }
-
-			let message = Self.appleDisplayConfiguration(pixelWidth: request.pixelWidth, pixelHeight: request.pixelHeight,
-														 pointWidth: request.pointWidth, pointHeight: request.pointHeight)
-			do {
-				try await self.connection.write(data: message)
-				self.logger.logInfo("Apple High Performance: asked for a virtual display of \(request.pixelWidth)x\(request.pixelHeight) "
-									+ "pixels, \(request.pointWidth)x\(request.pointHeight) points")
-			} catch {
-				self.logger.logError("Apple High Performance: could not ask for a virtual display: \(error)")
-			}
-		}
-	}
-
-	/// The Mac removes the virtual display when the connection closes, but one removed while its
-	/// display sleeps can leave the real screen dark (it did on the M2 mini). SetEncodings wakes it;
-	/// rootshell-vnc then waits 400 ms.
-	func wakeAppleDisplayBeforeRelease() async {
-		let encodings = VNCProtocol.SetEncodings(encodingTypes: appleHighPerformancePostAcceptEncodingTypes())
-
-		do {
-			try await encodings.send(connection: connection)
-			try await Task.sleep(nanoseconds: 400_000_000)
-			logger.logInfo("Apple High Performance: woke the Mac's display before releasing the virtual display")
-		} catch {
-			logger.logWarning("Apple High Performance: could not wake the Mac's display before disconnecting: \(error)")
-		}
-	}
-}
-
 // MARK: - Audio
 #if canImport(AVFoundation) && canImport(CommonCrypto)
 public extension VNCConnection {
@@ -528,7 +426,6 @@ extension VNCConnection {
 			logger.logInfo("Apple High Performance: first video frame "
 						   + "\(CVPixelBufferGetWidth(pixelBuffer))x\(CVPixelBufferGetHeight(pixelBuffer))")
 			firstPictureReceived?(self)
-			sendAppleVirtualDisplayIfRequested()
 		}
 	}
 

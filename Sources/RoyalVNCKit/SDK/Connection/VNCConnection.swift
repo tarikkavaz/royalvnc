@@ -414,20 +414,6 @@ extension VNCConnection {
 		state.disconnectRequested = true
 		updateConnectionState(.disconnecting)
 
-		// A Mac showing a virtual display for this viewer needs its real display awake when the
-		// connection closes (see VNCConnection+AppleMedia.swift).
-		if error == nil, state.appleVirtualDisplaySent {
-			Task { [weak self] in
-				await self?.wakeAppleDisplayBeforeRelease()
-				self?.finishDisconnecting(error: nil)
-			}
-			return
-		}
-
-		finishDisconnecting(error: error)
-	}
-
-	private func finishDisconnecting(error: Error?) {
 		closeAppleMediaChannels()
 
 		connection.setStatusUpdateHandler(nil)
