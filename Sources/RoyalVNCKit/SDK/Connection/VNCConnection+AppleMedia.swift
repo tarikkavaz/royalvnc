@@ -350,7 +350,9 @@ extension VNCConnection {
 #if canImport(AVFoundation) && canImport(CommonCrypto)
 				let audioReceiver = state.appleAudioReceiver
 #endif
+				let dropsMedia = appleMediaTestDropsDatagrams
 				channel.datagramHandler = { datagram, channel in
+					if dropsMedia { return }
 #if canImport(VideoToolbox) && canImport(CommonCrypto)
 					videoReceiver.current?.receive(datagram, from: channel)
 #endif

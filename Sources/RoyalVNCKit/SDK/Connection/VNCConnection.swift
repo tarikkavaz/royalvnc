@@ -64,6 +64,9 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// encodes one picture at 333 kbps to 6 Mbps instead of 20 to 60 Mbps, for Wi-Fi or slower
 	/// paths that lose packets at the full rate.
 	public var isAppleLowBandwidthEnabled = false
+	/// Subspace, for tests: High Performance media packets are dropped as they arrive, as a
+	/// firewall blocking UDP would, so a viewer's fallback can be tried. Set before `connect()`.
+	public var appleMediaTestDropsDatagrams = false
 
 	// Subspace: counters for `statistics` (VNCConnection+Statistics.swift).
 	let statisticsLock = NSLock()
