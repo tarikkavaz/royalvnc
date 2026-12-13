@@ -52,6 +52,10 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// following the server's key renewals. Off by default.
 	public var isAppleEncryptionEnabled = false
 
+	/// With Apple extensions on, ask a Mac for its Adaptive DCT picture (encoding 1011) before Zlib.
+	/// Set before `connect()`. On by default.
+	public var isAppleAdaptiveDCTEnabled = true
+
 	/// Called on a background thread when Apple's session state (curtain availability, curtained) changes.
 	public var appleSessionStateDidChange: ((VNCConnection) -> Void)?
 
@@ -174,7 +178,9 @@ public final class VNCConnection: NSObjectOrAnyObject {
 			},
 			VNCEncodingType(AppleMessageType.rekeyEncoding): VNCProtocol.AppleRekeyEncoding { [weak self] body in
 				self?.state.applePendingRekeyBody = body
-			}
+			},
+			// Stateful: one decoder for the whole connection.
+			VNCProtocol.AppleAdaptiveDCTEncoding.type: VNCProtocol.AppleAdaptiveDCTEncoding()
 		]
 
 		for skipped in VNCProtocol.appleSkippedEncodings {
@@ -199,7 +205,10 @@ public final class VNCConnection: NSObjectOrAnyObject {
 			// What Apple's own viewer lists in Standard mode, limited to what we decode: Zlib for the
 			// picture, plus Apple's metadata pseudo-encodings. A Mac sends DisplayInfo2 (the curtain
 			// state) only when the others are listed too (tested 2026-12-09, macOS on an M2 mini).
-			return [
+			// Apple's Adaptive DCT (1011) goes first when wanted: the picture Screen Sharing itself uses.
+			let adaptiveDCT = isAppleAdaptiveDCTEnabled ? [ VNCProtocol.AppleAdaptiveDCTEncoding.type ] : []
+
+			return adaptiveDCT + [
 				VNCFrameEncodingType.zlib.rawValue,
 				VNCFrameEncodingType.raw.rawValue,
 				AppleMessageType.displayInfo2Encoding,

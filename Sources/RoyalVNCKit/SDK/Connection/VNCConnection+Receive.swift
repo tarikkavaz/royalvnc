@@ -90,17 +90,32 @@ private extension VNCConnection {
 		logger.logDebug("Received Framebuffer Update: \(framebufferUpdate)")
 
 		// Only pixels count as a picture: a Mac's first updates carry just status (display layout,
-		// curtain state) as pseudo rectangles.
-		if !state.firstPictureReceived, !framebufferUpdate.rectangles.isEmpty {
-			state.firstPictureReceived = true
-			firstPictureReceived?(self)
+		// curtain state) as pseudo rectangles, and Adaptive DCT starts with its quantization tables
+		// in an empty 0x0 rectangle.
+		let hasPixels = framebufferUpdate.rectangles.contains { $0.width > 0 && $0.height > 0 }
+		let startsAdaptiveDCT = !state.firstPictureReceived && !hasPixels
+			&& framebufferUpdate.rectangles.contains { $0.encodingType == VNCProtocol.AppleAdaptiveDCTEncoding.type.rawValue }
 
+		if !state.firstPictureReceived, hasPixels || startsAdaptiveDCT {
 			// A Mac sometimes answers the first requests and then ignores the next one (seen on an
 			// M2 mini: two pictures, often black, then nothing while the screen changed). Its auto
-			// updates (message 9) make it push changes itself, as after SetDisplay.
+			// updates (message 9) make it push changes itself, as after SetDisplay. Adaptive DCT
+			// wants them right after its tables (per rootshell-vnc).
 			if !state.appleAutoUpdateActive {
 				try await sendAppleAutoUpdate()
 				startAppleAutoUpdateRefresh()
+			}
+
+			if hasPixels {
+				state.firstPictureReceived = true
+				firstPictureReceived?(self)
+			} else {
+				// The tables used up the full request; ask again for the whole picture.
+				try await VNCProtocol.FramebufferUpdateRequest(incremental: false,
+															   xPosition: 0, yPosition: 0,
+															   width: framebuffer.size.width,
+															   height: framebuffer.size.height).send(connection: connection)
+				logger.logDebug("Apple Adaptive DCT tables received; asked for the whole picture")
 			}
 		}
 

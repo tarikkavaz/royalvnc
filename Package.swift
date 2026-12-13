@@ -60,11 +60,19 @@ let package = Package(
             name: "RoyalVNCKitC"
         ),
 
+        // Subspace: the Apple Adaptive DCT kernel from rootshell-vnc (MIT, see its LICENSE file).
+        .target(
+            name: "AppleDCT",
+            exclude: [ "LICENSE-rootshell-vnc" ],
+            cSettings: [ .unsafeFlags([ "-O3" ]) ]
+        ),
+
         .target(
             name: "RoyalVNCKit",
 
             dependencies: [
                 "RoyalVNCKitC",
+                "AppleDCT",
                 .byName(name: d3desTarget.name),
                 .byName(name: zTarget.name),
                 .byName(name: "CryptoSwift"),
