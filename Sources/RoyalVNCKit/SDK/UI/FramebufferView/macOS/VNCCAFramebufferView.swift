@@ -297,6 +297,28 @@ public final class VNCCAFramebufferView: NSView, VNCFramebufferView {
 
 	public override func scrollWheel(with event: NSEvent) { handleScrollWheel(with: event) }
 
+	// Subspace: a trackpad pinch goes to a Mac as Apple's magnify event (zooming in Safari, Maps,
+	// Preview); other servers get nothing, as before.
+	public override func magnify(with event: NSEvent) {
+		guard let connection, connection.canSendAppleScroll,
+			  let position = scaledContentRelativePosition(of: event) else {
+			super.magnify(with: event)
+			return
+		}
+
+		// NSEvent's phase bits differ from CGEvent's (which the Mac expects).
+		let phase: UInt32
+		switch event.phase {
+			case .began: phase = VNCAppleScrollEvent.Phase.began
+			case .ended: phase = VNCAppleScrollEvent.Phase.ended
+			case .cancelled: phase = VNCAppleScrollEvent.Phase.cancelled
+			default: phase = VNCAppleScrollEvent.Phase.changed
+		}
+
+		connection.sendAppleMagnify(magnification: Double(event.magnification), phase: phase,
+									x: position.x, y: position.y)
+	}
+
 	public override func keyDown(with event: NSEvent) { handleKeyDown(with: event) }
 	public override func keyUp(with event: NSEvent) { handleKeyUp(with: event) }
 	public override func flagsChanged(with event: NSEvent) { handleFlagsChanged(with: event) }

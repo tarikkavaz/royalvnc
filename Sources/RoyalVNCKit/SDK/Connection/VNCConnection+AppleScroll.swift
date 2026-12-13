@@ -129,6 +129,28 @@ public extension VNCConnection {
 			enqueueAppleInputEvent(Self.appleGestureMessage(began: false, x: event.x, y: event.y))
 		}
 	}
+
+	/// Sends one trackpad pinch step: `magnification` is the change since the last step (NSEvent's
+	/// `magnification`), `phase` a scroll phase bit (began 1, changed 2, ended 4, cancelled 8).
+	/// Began moves the pointer and opens the gesture envelope; ended or cancelled closes it.
+	/// Layout per rootshell-vnc's AppleMagnifyEvent (input event version 2, subtype 3).
+	func sendAppleMagnify(magnification: Double, phase: UInt32, x: UInt16, y: UInt16) {
+		guard canSendAppleScroll, settings.inputMode != .none else { return }
+
+		let position = normalizedMousePosition(x: x, y: y)
+
+		if phase & VNCAppleScrollEvent.Phase.began != 0 {
+			enqueueMouseEvent(buttons: mouseButtonState, position: position)
+			enqueueAppleInputEvent(Self.appleGestureMessage(began: true, source: 6, x: position.x, y: position.y))
+		}
+
+		enqueueAppleInputEvent(Self.appleMagnifyMessage(magnification: magnification, phase: phase,
+														x: position.x, y: position.y))
+
+		if phase & (VNCAppleScrollEvent.Phase.ended | VNCAppleScrollEvent.Phase.cancelled) != 0 {
+			enqueueAppleInputEvent(Self.appleGestureMessage(began: false, source: 6, x: position.x, y: position.y))
+		}
+	}
 }
 
 // MARK: - Messages
@@ -168,14 +190,33 @@ extension VNCConnection {
 
 	/// `17 00 u16 12` then version 1, kind (1 began, 2 ended), source subtype 3 (touch, u32)
 	/// and the position.
-	static func appleGestureMessage(began: Bool, x: UInt16, y: UInt16) -> Data {
+	static func appleGestureMessage(began: Bool, source: UInt32 = 3, x: UInt16, y: UInt16) -> Data {
 		var data = Data([AppleMessageType.inputEvent, 0])
 		data.append(UInt16(12), bigEndian: true)
 		data.append(UInt16(1), bigEndian: true)
 		data.append(UInt16(began ? 1 : 2), bigEndian: true)
-		data.append(UInt32(3), bigEndian: true)
+		data.append(source, bigEndian: true)
 		data.append(x, bigEndian: true)
 		data.append(y, bigEndian: true)
+		return data
+	}
+
+	/// `17 00 u16 32` then version 2, subtype 3 (magnify), the magnification as a big-endian
+	/// Float64, the position (u16), the phase (u64) and the gesture mask 4 (u64).
+	static func appleMagnifyMessage(magnification: Double, phase: UInt32, x: UInt16, y: UInt16) -> Data {
+		var data = Data([AppleMessageType.inputEvent, 0])
+		data.append(UInt16(32), bigEndian: true)
+		data.append(UInt16(2), bigEndian: true)
+		data.append(UInt16(3), bigEndian: true)
+		let bits = magnification.bitPattern
+		data.append(UInt32(truncatingIfNeeded: bits >> 32), bigEndian: true)
+		data.append(UInt32(truncatingIfNeeded: bits), bigEndian: true)
+		data.append(x, bigEndian: true)
+		data.append(y, bigEndian: true)
+		data.append(UInt32(0), bigEndian: true)
+		data.append(phase, bigEndian: true)
+		data.append(UInt32(0), bigEndian: true)
+		data.append(UInt32(4), bigEndian: true)
 		return data
 	}
 
