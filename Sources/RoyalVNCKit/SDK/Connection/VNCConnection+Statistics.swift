@@ -40,6 +40,7 @@ extension VNCConnection {
 	static func pictureFormatName(_ encodingType: Int32) -> String {
 		switch Int64(encodingType) {
 			case VNCProtocol.AppleAdaptiveDCTEncoding.type.rawValue: "Adaptive DCT"
+			case Int64(AppleMediaEncoding.avcMedia): "HEVC"
 			case VNCFrameEncodingType.zlib.rawValue.rawValue: "Zlib"
 			case VNCFrameEncodingType.tight.rawValue.rawValue: "Tight"
 			case VNCFrameEncodingType.zrle.rawValue.rawValue: "ZRLE"

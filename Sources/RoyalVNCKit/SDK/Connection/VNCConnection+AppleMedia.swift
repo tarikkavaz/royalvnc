@@ -8,6 +8,11 @@ import Foundation
 import CoreVideo
 #endif
 
+#if canImport(VideoToolbox)
+import CoreGraphics
+import VideoToolbox
+#endif
+
 // Apple's High Performance Screen Sharing: HEVC video and system audio over SRTP/UDP, negotiated
 // inside the encrypted RFB session. Ported from rootshell-vnc (MIT), mainly
 // Sources/RFBTransport/Session/TransportSession.swift at ab8403d:
@@ -28,6 +33,20 @@ import CoreVideo
 public extension VNCConnection {
 	/// High Performance is being negotiated for this session (Apple dialect with the record layer).
 	var isAppleHighPerformanceActive: Bool { state.appleHighPerformance }
+
+#if canImport(VideoToolbox) && canImport(CommonCrypto)
+	/// The picture as last shown: the newest decoded video frame in High Performance mode (its
+	/// pixels never reach the framebuffer), else the framebuffer. For thumbnails and still frames.
+	var pictureImage: CGImage? {
+		guard state.appleHighPerformance, let pixelBuffer = state.appleLatestVideoFrame.current else {
+			return framebuffer?.cgImage
+		}
+
+		var image: CGImage?
+		VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &image)
+		return image ?? framebuffer?.cgImage
+	}
+#endif
 }
 
 /// A value shared between the receive loop and the media queues.
@@ -357,6 +376,7 @@ extension VNCConnection {
 	/// From the decoder's thread. The first frame counts as the session's first picture.
 	private func deliverAppleVideoFrame(_ pixelBuffer: CVPixelBuffer) {
 		state.appleVideoFrameHandler.current?(pixelBuffer)
+		state.appleLatestVideoFrame.swap(pixelBuffer)
 		recordPictureForStatistics(encodingType: AppleMediaEncoding.avcMedia)
 
 		if !state.firstPictureReceived {

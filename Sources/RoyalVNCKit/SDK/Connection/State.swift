@@ -74,6 +74,8 @@ extension VNCConnection {
 		let appleVideoReceiver = LockedValue<AppleMediaVideoReceiver?>(nil)
 		/// Set by the framebuffer view, which shows the decoded frames.
 		let appleVideoFrameHandler = LockedValue<((CVPixelBuffer) -> Void)?>(nil)
+		/// The newest decoded frame, for `pictureImage` (thumbnails).
+		let appleLatestVideoFrame = LockedValue<CVPixelBuffer?>(nil)
 #endif
 	}
 }
