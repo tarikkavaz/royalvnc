@@ -405,6 +405,10 @@ extension VNCFramebuffer {
 	}
 
 	func didUpdate(region: VNCRegion) {
+		// Subspace: every update path ends here, including those that write the surface directly
+		// (Adaptive DCT, CopyRect), so mark the picture as present for ciImage and cgImage here too.
+		framebufferHasBeenUpdatedAtLeastOnce = true
+
         guard !isBatchingUpdates else {
             regionsUpdatedInBatch.append(region)
             
