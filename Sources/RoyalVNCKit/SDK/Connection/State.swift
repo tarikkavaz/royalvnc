@@ -77,6 +77,11 @@ extension VNCConnection {
 		/// The newest decoded frame, for `pictureImage` (thumbnails).
 		let appleLatestVideoFrame = LockedValue<CVPixelBuffer?>(nil)
 #endif
+#if canImport(AVFoundation) && canImport(CommonCrypto)
+		/// The audio receiver of the current media configuration, read from the UDP queues.
+		let appleAudioReceiver = LockedValue<AppleMediaAudioReceiver?>(nil)
+		let appleAudioMuted = LockedValue(false)
+#endif
 	}
 }
 

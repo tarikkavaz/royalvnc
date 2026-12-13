@@ -259,12 +259,15 @@ extension VNCConnection {
 		guard !state.appleMediaAwaitingAnswer else { return }
 
 #if canImport(Compression) && canImport(Darwin)
-		let (message, keys, videoSSRC) = try Self.appleMediaConfiguration(width: Int(state.framebufferWidth),
-																		  height: Int(state.framebufferHeight))
+		let (message, keys, ssrcs) = try Self.appleMediaConfiguration(width: Int(state.framebufferWidth),
+																	  height: Int(state.framebufferHeight))
 		state.appleMediaKeys = keys
 		state.appleMediaAwaitingAnswer = true
 #if canImport(VideoToolbox) && canImport(CommonCrypto)
-		startAppleVideoReceiver(keys: keys, localSSRC: videoSSRC)
+		startAppleVideoReceiver(keys: keys, localSSRC: ssrcs.video)
+#endif
+#if canImport(AVFoundation) && canImport(CommonCrypto)
+		startAppleAudioReceiver(keys: keys, localSSRC: ssrcs.audio)
 #endif
 		try await connection.write(data: message)
 		logger.logInfo("Apple High Performance: sent media configuration (\(message.count) bytes)")
@@ -278,14 +281,15 @@ extension VNCConnection {
 	/// u16 second video offer | 4 zero | 16 UUID | 46 audio send key | 46 audio receive key | audio
 	/// offer | 46 video send key | 46 video receive key | video offer`. The audio slot is mandatory:
 	/// without it the Mac rejects the whole configuration, video included.
-	/// Also returns the viewer's own video SSRC, the sender of its video feedback.
-	static func appleMediaConfiguration(width: Int, height: Int) throws -> (Data, [Data], UInt32) {
+	/// Also returns the viewer's own audio and video SSRCs, the senders of its feedback.
+	static func appleMediaConfiguration(width: Int, height: Int) throws -> (Data, [Data], (audio: UInt32, video: UInt32)) {
 		let ntp = AppleMediaNegotiationProfile.ntpTimestamp()
 		let profile = AppleMediaNegotiationProfile(supportsHDR: false,
 												   tilesPerFrame: AppleMediaNegotiationProfile.tilesPerFrame(width: width, height: height))
 		let videoSSRC = try randomSSRC()
+		let audioSSRC = try randomSSRC()
 		let audioOffer = try profile.makeOffer(kind: .audio, mode: AppleMediaNegotiationProfile.audioMode,
-											   ssrc: try randomSSRC(), ntpTimestamp: ntp)
+											   ssrc: audioSSRC, ntpTimestamp: ntp)
 		let videoOffer = try profile.makeOffer(kind: .screen, mode: AppleMediaNegotiationProfile.fullScreenMode,
 											   ssrc: videoSSRC, ntpTimestamp: ntp)
 		let keys = try (0..<4).map { _ in try AppleMediaNegotiationProfile.randomBytes(46) }
@@ -311,7 +315,7 @@ extension VNCConnection {
 		message.append(videoOffer)
 
 		assert(message.count == total)
-		return (message, keys, videoSSRC)
+		return (message, keys, (audioSSRC, videoSSRC))
 	}
 
 	private static func randomSSRC() throws -> UInt32 {
@@ -335,11 +339,21 @@ extension VNCConnection {
 		for port in ports where !state.appleMediaChannels.contains(where: { $0.port == port }) {
 			do {
 				let channel = try AppleMediaUDPChannel(remoteAddress: remote, port: port, logger: logger)
+				// Video comes on one port, audio on another; each receiver takes only its own RTP.
 #if canImport(VideoToolbox) && canImport(CommonCrypto)
-				// Video comes on one port, audio on another; the receiver takes only video RTP.
-				let receiver = state.appleVideoReceiver
-				channel.datagramHandler = { datagram, channel in receiver.current?.receive(datagram, from: channel) }
+				let videoReceiver = state.appleVideoReceiver
 #endif
+#if canImport(AVFoundation) && canImport(CommonCrypto)
+				let audioReceiver = state.appleAudioReceiver
+#endif
+				channel.datagramHandler = { datagram, channel in
+#if canImport(VideoToolbox) && canImport(CommonCrypto)
+					videoReceiver.current?.receive(datagram, from: channel)
+#endif
+#if canImport(AVFoundation) && canImport(CommonCrypto)
+					audioReceiver.current?.receive(datagram, from: channel)
+#endif
+				}
 				channel.start()
 				state.appleMediaChannels.append(channel)
 				logger.logInfo("Apple High Performance: UDP port \(port) open to \(remote)")
@@ -358,8 +372,31 @@ extension VNCConnection {
 #if canImport(VideoToolbox) && canImport(CommonCrypto)
 		state.appleVideoReceiver.swap(nil)?.invalidate()
 #endif
+#if canImport(AVFoundation) && canImport(CommonCrypto)
+		state.appleAudioReceiver.swap(nil)?.invalidate()
+#endif
 	}
 }
+
+// MARK: - Audio
+#if canImport(AVFoundation) && canImport(CommonCrypto)
+public extension VNCConnection {
+	/// Mutes the Mac's sound in High Performance mode without stopping it.
+	func setAppleAudioMuted(_ muted: Bool) {
+		state.appleAudioMuted.swap(muted)
+		state.appleAudioReceiver.current?.setMuted(muted)
+	}
+}
+
+extension VNCConnection {
+	/// A new media configuration brings new keys: the receiver starts over with them.
+	func startAppleAudioReceiver(keys: [Data], localSSRC: UInt32) {
+		let receiver = AppleMediaAudioReceiver(keys: keys, localSSRC: localSSRC, logger: logger)
+		receiver.setMuted(state.appleAudioMuted.current)
+		state.appleAudioReceiver.swap(receiver)?.invalidate()
+	}
+}
+#endif
 
 // MARK: - Video
 #if canImport(VideoToolbox) && canImport(CommonCrypto)
