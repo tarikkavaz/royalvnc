@@ -96,6 +96,10 @@ private extension VNCConnection {
 		let startsAdaptiveDCT = !state.firstPictureReceived && !hasPixels
 			&& framebufferUpdate.rectangles.contains { $0.encodingType == VNCProtocol.AppleAdaptiveDCTEncoding.type.rawValue }
 
+		if hasPixels, let pixels = framebufferUpdate.rectangles.first(where: { $0.width > 0 && $0.height > 0 }) {
+			recordPictureForStatistics(encodingType: pixels.encodingType)
+		}
+
 		if !state.firstPictureReceived, hasPixels || startsAdaptiveDCT {
 			// A Mac sometimes answers the first requests and then ignores the next one (seen on an
 			// M2 mini: two pictures, often black, then nothing while the screen changed). Its auto

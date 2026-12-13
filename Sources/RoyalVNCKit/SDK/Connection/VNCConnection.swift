@@ -56,6 +56,11 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	/// Set before `connect()`. On by default.
 	public var isAppleAdaptiveDCTEnabled = true
 
+	// Subspace: counters for `statistics` (VNCConnection+Statistics.swift).
+	let statisticsLock = NSLock()
+	var statisticsPictureUpdates: UInt64 = 0
+	var statisticsEncodingType: Int32?
+
 	/// Called on a background thread when Apple's session state (curtain availability, curtained) changes.
 	public var appleSessionStateDidChange: ((VNCConnection) -> Void)?
 

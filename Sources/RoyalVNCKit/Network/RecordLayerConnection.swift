@@ -31,6 +31,24 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 	/// Plaintext opened from records but not yet read. Only the single reader touches it.
 	private var readBuffer = Data()
 
+	/// Subspace: bytes read from the network (records included), for the session statistics.
+	private let bytesLock = NSLock()
+	private var bytesReceivedTotal: UInt64 = 0
+
+	var bytesReceived: UInt64 {
+		bytesLock.lock()
+		defer { bytesLock.unlock() }
+		return bytesReceivedTotal
+	}
+
+	private func readCounted(minimumLength: Int, maximumLength: Int) async throws -> Data {
+		let data = try await inner.read(minimumLength: minimumLength, maximumLength: maximumLength)
+		bytesLock.lock()
+		bytesReceivedTotal &+= UInt64(data.count)
+		bytesLock.unlock()
+		return data
+	}
+
 #if canImport(CommonCrypto) && canImport(CryptoKit)
 	private var sealer: RecordSealer?
 	private var opener: RecordOpener?
@@ -148,7 +166,7 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 #endif
 
 		guard !readBuffer.isEmpty else {
-			return try await inner.read(minimumLength: minimumLength, maximumLength: maximumLength)
+			return try await readCounted(minimumLength: minimumLength, maximumLength: maximumLength)
 		}
 
 		let count = min(readBuffer.count, maximumLength)
@@ -162,7 +180,7 @@ final class RecordLayerConnection<Inner: NetworkConnection>: NetworkConnection {
 		var data = Data(capacity: length)
 
 		while data.count < length {
-			data.append(try await inner.read(minimumLength: 1, maximumLength: length - data.count))
+			data.append(try await readCounted(minimumLength: 1, maximumLength: length - data.count))
 		}
 
 		return data
